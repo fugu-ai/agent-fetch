@@ -28,14 +28,19 @@ function offline(t, responses = [], lookup = () => [publicIP]) {
 		calls.push(call);
 		const response = responses.shift();
 		assert.ok(response, "unexpected connection");
-		return new Duplex({
+		const socket = new Duplex({
 			read() {},
 			write(chunk, _encoding, done) {
 				call.request += chunk.toString();
 				done();
-				this.push(response);
+				if (response instanceof Error) this.destroy(response);
+				else if (typeof response === "function") response(this);
+				else this.push(response);
 			},
 		});
+		socket.connecting =
+			response instanceof Error || typeof response === "function";
+		return socket;
 	}
 	t.mock.method(http.Agent.prototype, "createConnection", connect);
 	t.mock.method(https.Agent.prototype, "createConnection", connect);
@@ -184,4 +189,145 @@ test("policy sees every path and successful redirects return final URL", async (
 	});
 	assert.deepEqual(seen, ["/", "/final"]);
 	assert.equal(res.url, `${origin}/final`);
+});
+
+const v6 = "2606:4700:4700::1111";
+const failed = (code) => Object.assign(new Error(code), { code });
+
+test("one DNS answer list, unreachable IPv6 then pinned IPv4", async (t) => {
+	const { calls, resolver } = offline(t, [failed("ENETUNREACH"), ok], () => [
+		v6,
+		publicIP,
+	]);
+	const result = await safeFetch(origin, { allow });
+	assert.equal(result.address, publicIP);
+	assert.equal(result.body.toString(), "ok");
+	assert.equal(resolver.mock.callCount(), 1);
+	assert.deepEqual(
+		calls.map((c) => c.options.host),
+		[v6, publicIP],
+	);
+	for (const c of calls) {
+		assert.equal(c.options.servername, "example.test");
+		assert.match(c.request, /Host: example.test\r\n/i);
+	}
+});
+
+test("connection refusal skips duplicate answers and falls back to IPv6", async (t) => {
+	const { calls } = offline(t, [failed("ECONNREFUSED"), ok], () => [
+		publicIP,
+		publicIP,
+		v6,
+	]);
+	const res = await safeFetch(origin, { allow });
+	assert.equal(res.address, v6);
+	assert.deepEqual(
+		calls.map((c) => c.options.host),
+		[publicIP, v6],
+	);
+});
+
+test("mixed answers fail closed unless explicitly filtered, including the first refused address", async (t) => {
+	const { calls } = offline(t, [ok], () => ["127.0.0.1", publicIP]);
+	await assert.rejects(safeFetch(origin, { allow }), /non-global/);
+	assert.equal(calls.length, 0);
+	const result = await safeFetch(origin, { allow, mixedAddresses: "skip" });
+	assert.equal(result.address, publicIP);
+	assert.deepEqual(
+		calls.map((c) => c.options.host),
+		[publicIP],
+	);
+});
+
+test("filtering still refuses an entirely disallowed set", async (t) => {
+	const { calls } = offline(t, [], () => ["127.0.0.1", "::1"]);
+	await assert.rejects(
+		safeFetch(origin, { allow, mixedAddresses: "skip" }),
+		/non-global/,
+	);
+	assert.equal(calls.length, 0);
+});
+
+test("a hanging first connection leaves time for the next address", async (t) => {
+	const { calls } = offline(t, [() => {}, ok], () => [v6, publicIP]);
+	const result = await safeFetch(origin, { allow, timeoutMs: 250 });
+	assert.equal(result.address, publicIP);
+	assert.equal(calls.length, 2);
+});
+
+test("DNS and all attempted addresses share one deadline", async (t) => {
+	const { calls } = offline(
+		t,
+		[failed("EHOSTUNREACH"), () => {}, () => {}],
+		() => [v6, publicIP, "1.1.1.1"],
+	);
+	await assert.rejects(
+		safeFetch(origin, { allow, timeoutMs: 250 }),
+		/timed out/,
+	);
+	assert.equal(calls.length, 3);
+	assert.equal(
+		calls.every((c) => c.options.signal === calls[0].options.signal),
+		true,
+	);
+});
+
+test("redirect starts a fresh authorized lookup after fallback", async (t) => {
+	const { calls, resolver } = offline(
+		t,
+		[failed("ENETUNREACH"), redirect("https://next.test/x"), ok],
+		(host) => (host === "next.test" ? ["1.1.1.1"] : [v6, publicIP]),
+	);
+	const res = await safeFetch(origin, {
+		allow: allowOrigins([origin, "https://next.test"]),
+	});
+	assert.equal(resolver.mock.callCount(), 2);
+	assert.deepEqual(
+		calls.map((c) => c.options.host),
+		[v6, publicIP, "1.1.1.1"],
+	);
+	assert.equal(res.address, "1.1.1.1");
+	assert.equal(calls[2].options.servername, "next.test");
+});
+
+test("no fallback for TLS or body errors, HTTP status or a successful first response", async (t) => {
+	const { calls } = offline(
+		t,
+		[failed("CERT_HAS_EXPIRED"), ok, ok.replace("200 OK", "503 Busy"), ok],
+		() => [v6, publicIP],
+	);
+	await assert.rejects(safeFetch(origin, { allow }), /CERT_HAS_EXPIRED/);
+	await assert.rejects(safeFetch(origin, { allow, maxBytes: 1 }), /maxBytes/);
+	assert.equal((await safeFetch(origin, { allow })).status, 503);
+	assert.equal((await safeFetch(origin, { allow })).address, v6);
+	assert.deepEqual(
+		calls.map((c) => c.options.host),
+		[v6, v6, v6, v6],
+	);
+});
+
+test("all failed dials surface the last connection error", async (t) => {
+	const { calls } = offline(
+		t,
+		[failed("ENETUNREACH"), failed("ECONNREFUSED")],
+		() => [v6, publicIP],
+	);
+	await assert.rejects(safeFetch(origin, { allow }), { code: "ECONNREFUSED" });
+	assert.equal(calls.length, 2);
+});
+
+test("a reset after connection never sends a second GET", async (t) => {
+	const { calls } = offline(
+		t,
+		[
+			(socket) => {
+				socket.connecting = false;
+				socket.emit("connect");
+				socket.destroy(failed("ECONNRESET"));
+			},
+		],
+		() => [v6, publicIP],
+	);
+	await assert.rejects(safeFetch(origin, { allow }), { code: "ECONNRESET" });
+	assert.equal(calls.length, 1);
 });
