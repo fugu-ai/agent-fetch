@@ -26,6 +26,6 @@ console.log(result.body.toString("utf8"));
 - One deadline (10 seconds by default) covers lookup through final body. The OS may finish a lookup after timeout, but the result is discarded. The final body is a raw Buffer capped at 2 MiB by default. Oversize responses reject. HTTP errors such as 404 return their status and body.
 - The client requests identity encoding. It does not decompress, run JavaScript, store cookies, retry HTTP requests, rate-limit, authenticate, or determine issuer ownership. Treat all content as untrusted. Bound any subsequent decoding separately. IP checks cannot identify private services routed through public addresses.
 
-Run `npm test` for offline tests and `npm run lint` for type and lint checks.
+Run `npm test` for offline tests and `npm run lint` for type and lint checks. See the [egress guard review](GUARD-COVERAGE.md) for the checklist, tested guarantees and integration limits.
 
 [MITNC-1.0](LICENSE)
