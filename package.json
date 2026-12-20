@@ -1,0 +1,30 @@
+{
+  "name": "agent-fetch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "lint": "tsc --noEmit && biome lint src test",
+    "test": "npm run build && node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
+  },
+  "license": "SEE LICENSE IN LICENSE"
+}

@@ -1,0 +1,30 @@
+# agent-fetch
+
+A bounded HTTP(S) GET for agents on Node.js 22+ (ES modules, TypeScript declarations, zero runtime dependencies). The caller decides which URLs an agent may visit.
+
+Build locally with `npm ci --min-release-age=2` in this checkout. In the consuming project run `npm install --min-release-age=2 /path/to/agent-fetch`.
+
+```js
+import { allowOrigins, safeFetch } from "agent-fetch";
+const allow = allowOrigins(["https://example.org"]);
+const result = await safeFetch("https://example.org/", {
+  allow,
+  maxBytes: 256_000,
+  timeoutMs: 5_000,
+});
+console.log(result.status, result.url);
+console.log(result.headers["content-type"]);
+console.log(result.body.toString("utf8"));
+```
+
+## Contract
+
+- `allowOrigins` accepts exact web origins. Scheme matters. Subdomains require separate entries. For shared hosts supply your own synchronous `(url: URL) => boolean` that checks origin and path. Only literal `true` admits a hop.
+- Every hop, including up to five redirects, requires HTTP or HTTPS, a default port, no credentials and fresh permission before DNS. A missing answer or any non-global address rejects the request. Literal IPs get the same address check. IPv6 is limited to global unicast space with additional special ranges excluded.
+- The first checked IP is the socket destination. Host and TLS verification use the requested authority. No connection pooling or fallback to other addresses.
+- One deadline (10 seconds by default) covers lookup through final body. The OS may finish a lookup after timeout, but the result is discarded. The final body is a raw Buffer capped at 2 MiB by default. Oversize responses reject. HTTP errors such as 404 return their status and body.
+- The client requests identity encoding. It does not decompress, run JavaScript, store cookies, retry, rate-limit, authenticate, or determine issuer ownership. Treat all content as untrusted. Bound any subsequent decoding separately. IP checks cannot identify private services routed through public addresses.
+
+Run `npm test` for offline tests and `npm run lint` for type and lint checks.
+
+[MITNC-1.0](LICENSE)
