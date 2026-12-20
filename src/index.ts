@@ -75,14 +75,39 @@ function globalAddress(ip: string) {
 }
 
 type Result = {
+	address: string;
 	url: string;
 	status: number;
 	headers: http.IncomingHttpHeaders;
 	body: Buffer;
 };
 
-function get(url: URL, address: string, maxBytes: number, signal: AbortSignal) {
-	return new Promise<Result | URL>((resolve, reject) => {
+// Only a failed dial can advance to another address. Never replay a sent GET.
+const dialErrors = new Set([
+	"ECONNREFUSED",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
+	"EADDRNOTAVAIL",
+	"EAFNOSUPPORT",
+	"ENETDOWN",
+	"ETIMEDOUT",
+	"ECONNRESET",
+]);
+
+function get(
+	url: URL,
+	address: string,
+	maxBytes: number,
+	signal: AbortSignal,
+	dialMs?: number,
+) {
+	return new Promise<Result | URL | Error>((resolve, reject) => {
+		let dialing = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		function connected() {
+			dialing = false;
+			clearTimeout(timer);
+		}
 		const client = url.protocol === "https:" ? https : http;
 		// Connect by literal IP. Keep HTTP authority and TLS identity bound to the URL.
 		const req = client.get(
@@ -98,6 +123,7 @@ function get(url: URL, address: string, maxBytes: number, signal: AbortSignal) {
 				signal,
 			},
 			(res) => {
+				connected();
 				const status = res.statusCode ?? 0;
 				res.on("error", reject);
 				if (
@@ -125,6 +151,7 @@ function get(url: URL, address: string, maxBytes: number, signal: AbortSignal) {
 				});
 				res.on("end", () =>
 					resolve({
+						address,
 						url: url.href,
 						status,
 						headers: res.headers,
@@ -133,7 +160,27 @@ function get(url: URL, address: string, maxBytes: number, signal: AbortSignal) {
 				);
 			},
 		);
-		req.on("error", reject);
+		req.once("socket", (socket) => {
+			if (!socket.connecting) return connected();
+			socket.once("connect", connected);
+			if (dialMs !== undefined) {
+				timer = setTimeout(
+					() =>
+						req.destroy(
+							Object.assign(new Error("Connection timed out"), {
+								code: "ETIMEDOUT",
+							}),
+						),
+					dialMs,
+				);
+			}
+		});
+		req.once("close", () => clearTimeout(timer));
+		req.on("error", (error: NodeJS.ErrnoException) => {
+			clearTimeout(timer);
+			if (dialing && error.code && dialErrors.has(error.code)) resolve(error);
+			else reject(error);
+		});
 		req.on("upgrade", (_response, socket) => {
 			socket.destroy();
 			reject(new Error("Protocol upgrade refused"));
@@ -148,16 +195,19 @@ export async function safeFetch(
 		allow,
 		maxBytes = 2 * 1024 * 1024,
 		timeoutMs = 10000,
+		mixedAddresses = "reject",
 	}: {
 		allow: Allow;
 		maxBytes?: number;
 		timeoutMs?: number;
+		mixedAddresses?: "reject" | "skip";
 	},
 ): Promise<Result> {
 	if (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
 		throw new RangeError("Invalid maxBytes");
 	if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)
 		throw new RangeError("Invalid timeoutMs");
+	const expires = performance.now() + timeoutMs;
 	const controller = new AbortController();
 	const { signal } = controller;
 
@@ -172,13 +222,34 @@ export async function safeFetch(
 				: (await dns.lookup(host, { all: true, verbatim: true })).map(
 						(r) => r.address,
 					);
-			// A system lookup can finish after the deadline. Never start a late request.
-			signal.throwIfAborted();
-			if (!addresses.length || !addresses.every(globalAddress))
+			const unique = [...new Set(addresses)];
+			const approved = unique.filter(globalAddress);
+			if (
+				!approved.length ||
+				(mixedAddresses !== "skip" && approved.length !== unique.length)
+			)
 				throw new Error("Missing or non-global address");
-			const result = await get(url, addresses[0], maxBytes, signal);
-			if (!(result instanceof URL)) return result;
-			url = result;
+			for (const [index, address] of approved.entries()) {
+				// DNS and all dials, TLS handshakes, redirects and body reads share one clock.
+				signal.throwIfAborted();
+				const remaining = expires - performance.now();
+				if (remaining <= 0) throw new Error("Fetch timed out");
+				const left = approved.length - index;
+				const result = await get(
+					url,
+					address,
+					maxBytes,
+					signal,
+					left > 1 ? Math.ceil(remaining / left) : undefined,
+				);
+				if (result instanceof Error) {
+					if (left === 1) throw result;
+					continue;
+				}
+				if (!(result instanceof URL)) return result;
+				url = result;
+				break;
+			}
 		}
 		throw new Error("Too many redirects");
 	}
