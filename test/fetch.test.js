@@ -331,3 +331,121 @@ test("a reset after connection never sends a second GET", async (t) => {
 	await assert.rejects(safeFetch(origin, { allow }), { code: "ECONNRESET" });
 	assert.equal(calls.length, 1);
 });
+
+test("non-global literal categories stop before DNS and connect", async (t) => {
+	const { calls, resolver } = offline(t);
+	for (const host of [
+		"2130706433",
+		"0177.0.0.1",
+		"0x7f000001",
+		"0.0.0.0",
+		"169.254.1.1",
+		"[::]",
+		"[::ffff:127.0.0.1]",
+		"[::127.0.0.1]",
+		"[64:ff9b::c000:201]",
+		"[fe80::1]",
+		"[fd00::1]",
+	]) {
+		await assert.rejects(
+			safeFetch(`http://${host}/`, { allow: () => true }),
+			/non-global/,
+			host,
+		);
+	}
+	await assert.rejects(
+		safeFetch("http://[fe80::1%25en0]/", { allow: () => true }),
+		{ code: "ERR_INVALID_URL" },
+	);
+	assert.equal(resolver.mock.callCount(), 0);
+	assert.equal(calls.length, 0);
+});
+
+test("origin, DNS, Host and TLS use the same canonical hostname", async (t) => {
+	const unicode = "https://bücher.test";
+	const host = "xn--bcher-kva.test";
+	const policy = allowOrigins([unicode]);
+	const { calls, resolver } = offline(t, [ok, ok, ok]);
+	for (const input of [
+		unicode,
+		"https://XN--BCHER-KVA.TEST:443",
+		"https://b%C3%BCcher.test",
+	]) {
+		const response = await safeFetch(input, { allow: policy });
+		assert.equal(response.url, `https://${host}/`);
+	}
+	await assert.rejects(
+		safeFetch(`https://${host}.`, { allow: policy }),
+		/allow-list/,
+	);
+	assert.deepEqual(
+		resolver.mock.calls.map((c) => c.arguments[0]),
+		[host, host, host],
+	);
+	for (const { options, request } of calls) {
+		assert.equal(options.host, publicIP);
+		assert.equal(options.servername, host);
+		assert.equal(options.rejectUnauthorized, true);
+		assert.ok(request.includes(`Host: ${host}\r\n`));
+	}
+});
+
+test("an HTTP redirect requires separate permission and a new lookup", async (t) => {
+	const target = "http://example.test";
+	const { calls, resolver } = offline(t, [
+		redirect(target),
+		redirect(target),
+		ok,
+	]);
+	await assert.rejects(safeFetch(origin, { allow }), /allow-list/);
+	assert.equal(resolver.mock.callCount(), 1);
+	const res = await safeFetch(origin, {
+		allow: allowOrigins([origin, target]),
+	});
+	assert.equal(res.url, `${target}/`);
+	assert.equal(resolver.mock.callCount(), 3);
+	assert.equal(calls.length, 3);
+});
+
+test("chunked payload cap excludes trailers and rejects a single excess byte", async (t) => {
+	const reply =
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Done\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\nX-Done: true\r\n\r\n";
+	offline(t, [reply, reply]);
+	const res = await safeFetch(origin, { allow, maxBytes: 2 });
+	assert.equal(res.body.toString(), "ab");
+	assert.equal(res.headers["x-done"], undefined);
+	await assert.rejects(safeFetch(origin, { allow, maxBytes: 1 }), /maxBytes/);
+});
+
+test("redirects and periodic body progress do not renew the deadline", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const first = Promise.withResolvers();
+	const last = Promise.withResolvers();
+	offline(t, [first.resolve, last.resolve]);
+	const result = safeFetch(origin, { allow, timeoutMs: 10000 });
+	const start = await first.promise;
+	t.mock.timers.tick(4000);
+	start.push(redirect("/next"));
+	const end = await last.promise;
+	end.push("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\na");
+	for (const char of "bc") {
+		t.mock.timers.tick(2000);
+		end.push(char);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(end.destroyed, false);
+	}
+	t.mock.timers.tick(2000);
+	await assert.rejects(result, /timed out/);
+	assert.equal(end.destroyed, true);
+});
+
+test("the HTTP parser applies the runtime header byte limit independently of maxBytes", async (t) => {
+	if (http.maxHeaderSize > 1024 * 1024)
+		return t.skip("nonstandard header limit above the test fixture budget");
+	offline(t, [
+		`HTTP/1.1 200 OK\r\nX-Value: ${"x".repeat(http.maxHeaderSize + 1)}\r\nContent-Length: 0\r\n\r\n`,
+	]);
+	await assert.rejects(safeFetch(origin, { allow, maxBytes: 0 }), {
+		code: "HPE_HEADER_OVERFLOW",
+	});
+});
