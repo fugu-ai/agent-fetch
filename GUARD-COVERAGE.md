@@ -25,7 +25,7 @@ The table above records the original review. The newer tests below extend that e
 
 ## Deployment assumptions
 
-Run trusted policy callbacks, use a dedicated local archive directory, and constrain network access at deployment. A public IP can route to an internal service. URL checks cannot establish who owns a host or what a service will do. For shared origins, restrict paths with a positive allow predicate in the standalone core. The collector accepts whole origins only.
+Run trusted policy callbacks, use a dedicated local archive directory, and constrain network access at deployment. A public IP can route to an internal service. URL checks cannot establish who owns a host or what a service will do. For shared origins, restrict paths with a positive allow predicate in the standalone core. Locked collection accepts whole origins. Agent mode also supports operator-defined path prefixes. The robots lookup is restricted to the exact rules URL on an admitted origin. See the [operator](test/operator.test.js) and [discovery and redirect](test/schedule-robots.test.js) tests.
 
 Apply the same checks to every side request, including robots.txt, sitemaps, feeds, previews and conditional requests. A hostname with a trailing dot can resolve like the undotted name while comparing differently in a deny predicate. Prefer an explicit allowlist. The exact-origin check treats the two names as distinct.
 

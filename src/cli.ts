@@ -15,6 +15,7 @@ const usage = `agent-fetch — collect and verify web publications
   agent-fetch map     --config collection.json [--run NAME]
   agent-fetch resume  --config collection.json --run NAME
   agent-fetch mcp     --config collection.json --store DIR --run NAME
+  agent-fetch mcp     --policy operator.json
   agent-fetch list    [--store DIR]
   agent-fetch inspect --run NAME
   agent-fetch diff    --from OLD --to NEW
@@ -73,6 +74,7 @@ async function main() {
 			base: { type: "string" },
 			store: { type: "string" },
 			config: { type: "string" },
+			policy: { type: "string" },
 			run: { type: "string" },
 			from: { type: "string" },
 			to: { type: "string" },
@@ -85,7 +87,7 @@ async function main() {
 	const [command] = positionals;
 	const allowed: Record<string, string[]> = {
 		extract: ["file", "base"],
-		mcp: ["config", "store", "run"],
+		mcp: ["config", "store", "run", "policy"],
 		list: ["store"],
 		plan: ["config", "url"],
 		collect: ["store", "config", "url", "run", "quiet"],
@@ -111,7 +113,7 @@ async function main() {
 	if (command === "extract")
 		return extract(required("file"), normalize(required("base")));
 	const store = values.store ?? ".agent-fetch";
-	const { list, diff, inspect, verify, plan, events } = await import(
+	const { list, diff, inspect, verifyArchive, plan, events } = await import(
 		"./collector/index.js"
 	);
 	if (command === "list") return print(list(store));
@@ -120,10 +122,38 @@ async function main() {
 	if (command === "inspect")
 		return print(inspect({ store, run: required("run") }));
 	if (command === "verify") {
-		const result = verify({ store, run: required("run") });
+		const result = verifyArchive({ store, run: required("run") });
 		if (values["require-complete"] ? !result.verifiedComplete : !result.ok)
 			process.exitCode = 1;
 		return print(result);
+	}
+	const controller = new AbortController();
+	process.once("SIGINT", () => {
+		process.exitCode = 130;
+		controller.abort();
+	});
+	process.once("SIGTERM", () => {
+		process.exitCode = 143;
+		controller.abort();
+	});
+	if (values.policy !== undefined) {
+		if (Object.keys(values).length !== 1)
+			throw new Error("Use --policy alone for agent mode");
+		const { operatorPolicy } = await import("./collector/operator.js");
+		const { serveAgent } = await import("./agent-mcp.js");
+		const raw = readFileSync(values.policy, "utf8");
+		let operator: ReturnType<typeof operatorPolicy>;
+		try {
+			operator = operatorPolicy(JSON.parse(raw));
+		} catch {
+			throw new Error("Invalid operator policy");
+		}
+		try {
+			await serveAgent(operator, controller);
+		} finally {
+			if (controller.signal.aborted) process.exit(process.exitCode);
+		}
+		return;
 	}
 	let config: import("./collector/index.js").CollectionConfig;
 	if (values.url !== undefined) {
@@ -141,15 +171,6 @@ async function main() {
 	}
 	const policy = plan(config);
 	if (command === "plan") return print(publicScope(policy));
-	const controller = new AbortController();
-	process.once("SIGINT", () => {
-		process.exitCode = 130;
-		controller.abort();
-	});
-	process.once("SIGTERM", () => {
-		process.exitCode = 143;
-		controller.abort();
-	});
 	if (command === "mcp") {
 		const { serve } = await import("./mcp.js");
 		controller.signal.addEventListener("abort", () => process.stdin.destroy(), {

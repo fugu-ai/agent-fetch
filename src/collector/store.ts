@@ -2,6 +2,7 @@ import { canonicalPolicy } from "./config.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	openSync,
+	statSync,
 	closeSync,
 	readSync,
 	fsyncSync,
@@ -76,6 +77,7 @@ export function matchesDigest(
 	return bytes === item.bytes && hash.digest("hex") === item.hash;
 }
 export function intact(store: string, item: Artifact) {
+	if (item.retained === false) return false;
 	try {
 		const fd = openSync(blobPath(store, item.hash), "r");
 		try {
@@ -89,14 +91,22 @@ export function intact(store: string, item: Artifact) {
 }
 
 export class Stage extends Writable {
-	readonly path: string;
-	private fd: number;
+	private readonly file?: { path: string; fd: number };
+	private capture = Buffer.alloc(0);
 	private digest = createHash("sha256");
 	size = 0;
-	constructor(private store: string) {
+	constructor(
+		private store: string,
+		private readonly captureBytes?: number,
+	) {
 		super();
-		this.path = join(directory(join(store, "staging")), `${randomUUID()}.part`);
-		this.fd = openSync(this.path, "wx+", 0o600);
+		if (captureBytes === undefined) {
+			const path = join(
+				directory(join(store, "staging")),
+				`${randomUUID()}.part`,
+			);
+			this.file = { path, fd: openSync(path, "wx+", 0o600) };
+		}
 	}
 	override _write(
 		chunk: Buffer,
@@ -104,11 +114,25 @@ export class Stage extends Writable {
 		done: (error?: Error | null) => void,
 	) {
 		try {
-			let offset = 0;
-			while (offset < chunk.length) {
-				const n = writeSync(this.fd, chunk, offset);
-				if (!n) throw new Error("Short write");
-				offset += n;
+			if (this.file) {
+				let offset = 0;
+				while (offset < chunk.length) {
+					const n = writeSync(this.file.fd, chunk, offset);
+					if (!n) throw new Error("Short write");
+					offset += n;
+				}
+			} else {
+				const limit = this.captureBytes ?? 0;
+				const length = Math.min(this.size + chunk.length, limit);
+				if (length > this.capture.length) {
+					const grown = Buffer.allocUnsafeSlow(
+						Math.min(limit, Math.max(length, this.capture.length * 2)),
+					);
+					this.capture.copy(grown, 0, 0, this.size);
+					this.capture = grown;
+				}
+				if (length > this.size)
+					chunk.copy(this.capture, this.size, 0, length - this.size);
 			}
 			this.digest.update(chunk);
 			this.size += chunk.length;
@@ -118,20 +142,46 @@ export class Stage extends Writable {
 		}
 		done();
 	}
-	prefix() {
-		const buf = Buffer.alloc(Math.min(8192, this.size));
-		return buf.subarray(0, readSync(this.fd, buf, 0, buf.length, 0));
+	prefix(limit = 8192) {
+		const buf = Buffer.alloc(
+			Math.min(limit, this.size, this.captureBytes ?? Infinity),
+		);
+		if (!this.file) {
+			this.capture.copy(buf, 0, 0, buf.length);
+			return buf;
+		}
+		let offset = 0;
+		while (offset < buf.length) {
+			const n = readSync(
+				this.file.fd,
+				buf,
+				offset,
+				buf.length - offset,
+				offset,
+			);
+			if (!n) throw new Error("Incomplete staged transfer");
+			offset += n;
+		}
+		return buf;
 	}
-	publish(meta: Omit<Artifact, "hash" | "bytes">, expected?: string) {
+	get path() {
+		if (!this.file) throw new Error("Expected a staged file");
+		return this.file.path;
+	}
+	publish(
+		meta: Omit<Artifact, "hash" | "bytes" | "retained">,
+		expected?: string,
+	): Artifact | undefined {
 		if (!this.writableFinished || !this.size)
 			throw new Error("Unfinished transfer");
-		fsyncSync(this.fd);
+		if (this.file) fsyncSync(this.file.fd);
 		const item = { ...meta, hash: this.digest.digest("hex"), bytes: this.size };
 		if (expected && expected !== item.hash) return;
+		if (!this.file) return { ...item, retained: false };
 		const dest = blobPath(this.store, item.hash);
 		directory(join(dest, ".."));
 		try {
-			linkSync(this.path, dest);
+			linkSync(this.file.path, dest);
 		} catch (err) {
 			if (
 				(err as NodeJS.ErrnoException).code !== "EEXIST" ||
@@ -143,19 +193,39 @@ export class Stage extends Writable {
 	}
 	dispose() {
 		this.destroy();
-		closeSync(this.fd);
-		rmSync(this.path, { force: true });
+		if (this.file) {
+			closeSync(this.file.fd);
+			rmSync(this.file.path, { force: true });
+		}
 	}
+}
+
+// A cache hint for inspection pages only. Any change, including a WAL
+// commit on a separate connection, sends the cursor back through replay.
+export function journalRevision(store: string) {
+	return ["collection.sqlite", "collection.sqlite-wal", "collection.key"]
+		.map((name) => {
+			const info = statSync(join(store, name), {
+				bigint: true,
+				throwIfNoEntry: false,
+			});
+			// Opening a read-only WAL database may create an empty log.
+			return info?.size
+				? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("/")
+				: "-";
+		})
+		.join(":");
 }
 
 export class Journal {
 	private db: DatabaseSync;
 	private lock?: DatabaseSync;
 	private readonly key?: Buffer;
+	private readonly agentStore: boolean;
 	readonly startupReconciliation?: ReturnType<Journal["reconciliation"]>;
 	constructor(
 		readonly job: Job,
-		write = false,
+		write: boolean | "agent" = false,
 	) {
 		checkJob(job);
 		const { store } = job;
@@ -175,9 +245,10 @@ export class Journal {
 			}
 			const tables = db
 				.prepare(
-					"SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('events','checkpoint_v1')",
+					"SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('events','checkpoint_v1','agent_store_v1')",
 				)
 				.all();
+			this.agentStore = tables.some((row) => row.name === "agent_store_v1");
 			if (tables.some((row) => row.name === "checkpoint_v1")) {
 				this.key = checkpointKey(store);
 				const marker = db.prepare("SELECT key_check FROM checkpoint_v1").get();
@@ -209,6 +280,14 @@ export class Journal {
 			}
 			if (!write) return;
 			db.exec("PRAGMA synchronous=FULL");
+			if (write === "agent" && !this.agentStore) {
+				if (db.prepare("SELECT 1 FROM events LIMIT 1").get())
+					throw new Error("Agent mode requires a dedicated store");
+				db.exec("CREATE TABLE agent_store_v1 (version INTEGER NOT NULL)");
+				this.agentStore = true;
+			} else if (write !== "agent" && this.agentStore) {
+				throw new Error("Dedicated agent store cannot accept locked jobs");
+			}
 			this.updateBlobIndex();
 			const staging = directory(join(store, "staging"));
 			this.startupReconciliation = this.reconciliation();
@@ -243,12 +322,59 @@ export class Journal {
 			.iterate(run))
 			yield this.decode(run, row.record);
 	}
+
+	// Capture the actual commit IDs during replay. A cursor needs only the last
+	// event ID, and the SQLite reader can close before returning a page.
+	snapshot(through?: bigint) {
+		if (!this.agentStore || !this.key)
+			throw new Error("Expected an agent store");
+		const { run } = this.job;
+		const state = new State();
+		const commits: bigint[] = [];
+		const query = this.db.prepare(
+			"SELECT id,record FROM events WHERE run=? AND id<=? ORDER BY id",
+		);
+		query.setReadBigInts(true);
+		let position: bigint | undefined;
+		let encodedBytes = 0;
+		for (const row of query.iterate(run, through ?? 0x7fff_ffff_ffff_ffffn)) {
+			const entry = this.decode(run, row.record);
+			encodedBytes += (row.record as Uint8Array).byteLength;
+			state.apply(entry);
+			position = row.id as bigint;
+			if (entry.event.type === "acquired") commits.push(position);
+		}
+		return { state, position, commits, encodedBytes };
+	}
+
+	// Resolve an issued handle with two indexed lookups per raw page. Check
+	// the durable association even when the underlying blob is shared.
+	committed(id: bigint) {
+		if (!this.agentStore || !this.key) return;
+		const { run } = this.job;
+		const first = this.db
+			.prepare("SELECT record FROM events WHERE run=? ORDER BY id LIMIT 1")
+			.get(run);
+		const row = this.db
+			.prepare("SELECT record FROM events WHERE run=? AND id=?")
+			.get(run, id);
+		if (!first || !row) return;
+		const start = this.decode(run, first.record).event;
+		const commit = this.decode(run, row.record).event;
+		if (
+			start.type === "start" &&
+			commit.type === "acquired" &&
+			commit.item.retained !== false
+		)
+			return { policy: start.policy, item: commit.item };
+	}
 	private *artifactHashes(after: bigint) {
 		for (const row of this.db
 			.prepare("SELECT run,record FROM events WHERE id>? ORDER BY id")
 			.iterate(after)) {
 			const { event } = this.decode(String(row.run), row.record);
-			if (event.type === "acquired") yield event.item.hash;
+			if (event.type === "acquired" && event.item.retained !== false)
+				yield event.item.hash;
 		}
 	}
 	private transaction(action: () => void) {
@@ -366,32 +492,35 @@ export class Journal {
 			.all()
 			.map((r) => String(r.run));
 	}
-	append(entry: RecordEntry) {
+	append(entry: RecordEntry, run = this.job.run) {
 		if (!this.lock || !this.key) throw new Error("Checkpoint is read-only");
-		const run = this.job.run;
 		const e = entry.event;
-		if (e.type === "acquired" && !intact(this.job.store, e.item))
+		const retained = e.type === "acquired" && e.item.retained !== false;
+		if (retained && !intact(this.job.store, e.item))
 			throw new Error("Cannot commit an artifact without an intact blob");
+		if (e.type === "acquired" && !retained && !this.agentStore)
+			throw new Error("Acquisition without retention requires an agent store");
 		const db = this.db;
 		const encoded = sealCheckpoint(this.key, run, JSON.stringify(entry));
 		this.transaction(() => {
 			const insert = db.prepare("INSERT INTO events(run,record) VALUES(?,?)");
 			insert.setReadBigInts(true);
 			const { lastInsertRowid } = insert.run(run, encoded);
-			if (e.type === "acquired")
+			if (retained)
 				db.prepare("INSERT OR IGNORE INTO blob_hashes_v1 VALUES(?)").run(
 					e.item.hash,
 				);
 			db.prepare("UPDATE blob_index_v1 SET event_id=?").run(lastInsertRowid);
 		});
 	}
-	export() {
-		const folder = directory(join(this.job.store, "runs", this.job.run));
+	export(run = this.job.run) {
+		checkJob({ store: this.job.store, run });
+		const folder = directory(join(this.job.store, "runs", run));
 		const dest = join(folder, "manifest.jsonl");
 		const tmp = `${dest}.part`;
 		const fd = openSync(tmp, "w", 0o600);
 		try {
-			for (const entry of this.records(this.job.run))
+			for (const entry of this.records(run))
 				writeFileSync(fd, `${JSON.stringify(displayEvent(entry))}\n`);
 			fsyncSync(fd);
 		} finally {

@@ -29,11 +29,20 @@ test("release evidence accounts for every suite and distinguishes opt-in checks"
 		report.checks.find((check) => check.workflow === "conversion").required,
 		false,
 	);
-	assert.ok(
-		verifyRelease(success, true).checks.every(
-			(check) => check.status === "pass",
-		),
+	const full = verifyRelease(success, true);
+	const views = full.checks.find(
+		(check) => check.workflow === "document-views",
 	);
+	assert.ok(views.command.includes("AGENT_FETCH_DOCUMENT_TEST=1"));
+	assert.ok(views.required);
+	assert.deepEqual(
+		full.checks
+			.flatMap((check) => check.command)
+			.filter((arg) => arg.endsWith(".test.js"))
+			.sort(),
+		commands.filter((arg) => arg.endsWith(".test.js")).sort(),
+	);
+	assert.ok(full.checks.every((check) => check.status === "pass"));
 });
 
 test("a failed build prevents testing stale files and keeps command output private", () => {
@@ -59,7 +68,12 @@ test("a failed build prevents testing stale files and keeps command output priva
 });
 
 test("failed or unavailable checks fail the requested release", () => {
-	for (const name of ["bash", "test:docker", "scripts/compatibility.mjs"]) {
+	for (const name of [
+		"bash",
+		"test:docker",
+		"scripts/compatibility.mjs",
+		"AGENT_FETCH_DOCUMENT_TEST=1",
+	]) {
 		const report = verifyRelease(
 			(command, args) =>
 				[command, ...args].includes(name) ? { status: null } : success(),

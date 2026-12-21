@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
+import { probePdf, probeText } from "./probe.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -51,7 +52,20 @@ async function dockerEndpoint(env, timeout) {
 		return host;
 }
 
-export async function convert(input, options) {
+function validateImage(image) {
+	if (
+		typeof image !== "string" ||
+		!/^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$/.test(image)
+	) {
+		throw new TypeError("image must be a Docker image reference");
+	}
+}
+
+export function convert(input, options) {
+	return runConversion(input, options);
+}
+
+async function runConversion(input, options, session) {
 	const {
 		format,
 		adapter,
@@ -77,12 +91,7 @@ export async function convert(input, options) {
 			);
 		}
 	}
-	if (
-		typeof image !== "string" ||
-		!/^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$/.test(image)
-	) {
-		throw new TypeError("image must be a Docker image reference");
-	}
+	validateImage(image);
 	if (
 		adapter !== undefined &&
 		(typeof adapter !== "string" ||
@@ -95,18 +104,20 @@ export async function convert(input, options) {
 	if (input.byteLength > maxInputBytes) return failed("input-limit");
 
 	const deadline = performance.now() + timeoutMs;
-	const env = { ...process.env };
-	let host;
-	try {
-		host = await dockerEndpoint(env, timeoutMs);
-	} catch {
-		return failed(performance.now() >= deadline ? "timeout" : "unavailable");
+	const env = session?.env ?? { ...process.env };
+	let host = session?.host;
+	if (!session) {
+		try {
+			host = await dockerEndpoint(env, timeoutMs);
+		} catch {
+			return failed(performance.now() >= deadline ? "timeout" : "unavailable");
+		}
+		delete env.DOCKER_HOST;
+		delete env.DOCKER_CONTEXT;
 	}
 	const remaining = Math.ceil(deadline - performance.now());
 	if (remaining <= 0) return failed("timeout");
 	if (!host) return failed("unavailable");
-	delete env.DOCKER_HOST;
-	delete env.DOCKER_CONTEXT;
 	const hostFlag = `--host=${host}`;
 	const name = `agent-fetch-conversion-${randomUUID()}`;
 	// Docker's client config can inject proxy URLs, including credentials, into containers.
@@ -218,4 +229,57 @@ export async function convert(input, options) {
 		if (performance.now() >= deadline) return stop("timeout");
 		child.stdin.end(input);
 	});
+}
+
+export async function documentConverter({ image = defaults.image, memoryBytes = defaults.memoryBytes } = {}) {
+	validateImage(image);
+	if (!Number.isSafeInteger(memoryBytes) || memoryBytes <= 0 || memoryBytes > 2 ** 31 - 1)
+		throw new RangeError("memoryBytes must be a positive integer up to 2147483647");
+
+	const env = { ...process.env };
+	const deadline = performance.now() + defaults.timeoutMs;
+	let host;
+	let imageId;
+	try {
+		host = await dockerEndpoint(env, defaults.timeoutMs);
+		const timeout = Math.ceil(deadline - performance.now());
+		if (!host || timeout <= 0) return undefined;
+		delete env.DOCKER_HOST;
+		delete env.DOCKER_CONTEXT;
+		const { stdout } = await execFileAsync(
+			"docker",
+			[`--host=${host}`, "image", "inspect", "--format", "{{.Id}}", "--", image],
+			{ env, timeout, killSignal: "SIGKILL", maxBuffer: 4096 },
+		);
+		imageId = stdout.trim();
+	} catch {
+		return undefined;
+	}
+	if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) return undefined;
+	const timeoutMs = Math.ceil(deadline - performance.now());
+	if (timeoutMs <= 0) return undefined;
+
+	const session = { host, env };
+	const result = await runConversion(probePdf(), {
+		format: "pdf",
+		image: imageId,
+		memoryBytes,
+		timeoutMs,
+		maxInputBytes: 4096,
+		maxOutputBytes: 4096,
+	}, session);
+	if (result.status !== "converted" || result.text !== probeText) return undefined;
+	return {
+		version: imageId,
+		convert(input, { format, timeoutMs, maxInputBytes, maxOutputBytes }) {
+			return runConversion(input, {
+				format,
+				image: imageId,
+				memoryBytes,
+				timeoutMs,
+				maxInputBytes,
+				maxOutputBytes,
+			}, session);
+		},
+	};
 }

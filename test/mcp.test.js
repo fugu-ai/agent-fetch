@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync, writeFileSync, rmSync } from "node:fs";
+import {
+	mkdtempSync,
+	existsSync,
+	readFileSync,
+	writeFileSync,
+	rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -174,6 +180,64 @@ test("canonical URL aliases do not lock an interrupted job out of its own tools"
 	assert.equal((await call("resume", ref)).pending, 2);
 	assert.equal(JSON.stringify(plan(policy)), JSON.stringify(policy));
 });
+
+test("locked resume acquires the pending original and exposes its bytes", async (t) => {
+	const { collect, plan } = await import("@fugu-ai/agent-fetch/collector");
+	const store = mkdtempSync(join(tmpdir(), "af-tools-"));
+	t.after(() => rmSync(store, { recursive: true, force: true }));
+	const job = { store, run: "resume" };
+	const origin = "https://archive.example.org";
+	const policy = plan({ origins: [origin], seeds: [`${origin}/table.csv`] });
+	await collect(policy, { ...job, signal: AbortSignal.abort() });
+
+	const toolsUrl = new URL("../dist/tools.js", import.meta.url);
+	const child = spawnSync(
+		process.execPath,
+		[
+			"--import",
+			join(import.meta.dirname, "fixtures/archive.js"),
+			"--input-type=module",
+			"--eval",
+			`
+				import { collectionTools } from ${JSON.stringify(toolsUrl.href)};
+				const [job, policy] = JSON.parse(process.argv[1]);
+				const call = collectionTools(job, policy, new AbortController().signal);
+				const ref = { job: (await call("collection", {})).job };
+				const before = await call("inspect", ref);
+				const resumed = await call("resume", ref);
+				const after = await call("inspect", ref);
+				const { artifact } = after.items[0];
+				const page = await call("read", { artifact });
+				const verified = await call("verify", ref);
+				console.log(JSON.stringify({ before, resumed, after, page, verified }));
+			`,
+			JSON.stringify([job, policy]),
+		],
+		{ cwd: store, encoding: "utf8", timeout: 5000 },
+	);
+	assert.equal(child.status, 0, child.stderr);
+	const { before, resumed, after, page, verified } = JSON.parse(child.stdout);
+	assert.equal(before.pending, 1);
+	assert.deepEqual(before.items, []);
+	assert.equal(resumed.requests, 2);
+	assert.equal(resumed.pending, 0);
+	assert.equal(resumed.acquired, 1);
+	assert.equal(after.items.length, 1);
+	assert.ok(
+		!JSON.stringify({ resumed, after, page, verified }).includes(origin),
+	);
+	assert.equal(
+		Buffer.from(page.base64, "base64").toString(),
+		"year,count\n2024,7\n",
+	);
+	assert.equal(verified.verifiedComplete, true);
+	const requests = readFileSync(join(store, "requests.jsonl"), "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line).path);
+	assert.deepEqual(requests, ["/robots.txt", "/table.csv"]);
+});
+
 test("inspection pages stay on the same snapshot until restarted", async (t) => {
 	const { collectionTools } = await import("../dist/tools.js");
 	const { Journal } = await import("../dist/collector/store.js");

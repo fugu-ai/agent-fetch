@@ -1,14 +1,15 @@
+import { toolResult } from "./tool-result.js";
 import { once } from "node:events";
 import { defaultUserAgent } from "./index.js";
 import type { Job, Policy } from "./collector/index.js";
 import { collectionTools, tools } from "./tools.js";
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 // Discard oversized frames through the next newline without accumulating their tails.
-async function* lines() {
+export async function* lines() {
 	const frame = Buffer.alloc(65536);
 	let size = 0;
 	for await (const chunk of process.stdin) {
@@ -26,10 +27,22 @@ async function* lines() {
 	}
 }
 
-export async function serve(job: Job, policy: Policy, signal: AbortSignal) {
-	const call = collectionTools(job, policy, signal);
+export type Id = string | number;
+export function protocol(
+	catalog: typeof tools,
+	cancel?: (id: unknown) => void,
+	busy?: (id: Id) => boolean,
+) {
 	let phase: "new" | "initializing" | "ready" = "new";
-	async function dispatch(request: unknown) {
+	return function dispatch(line: string | undefined) {
+		if (line === undefined)
+			return { id: null, error: { code: -32600, message: "Frame too large" } };
+		let request: unknown;
+		try {
+			request = JSON.parse(line);
+		} catch {
+			return { id: null, error: { code: -32700, message: "Parse error" } };
+		}
 		const error = (code: number, message: string, id: unknown = null) => ({
 			id,
 			error: { code, message },
@@ -42,12 +55,18 @@ export async function serve(job: Job, policy: Policy, signal: AbortSignal) {
 			return error(-32600, "Invalid request");
 		const { id, method, params = {} } = request;
 		if (id === undefined) {
+			if (method === "notifications/cancelled" && object(params))
+				cancel?.(params.requestId);
 			if (method === "notifications/initialized" && phase === "initializing")
 				phase = "ready";
 			return;
 		}
-		if (typeof id !== "string" && !Number.isSafeInteger(id))
+		if (
+			typeof id !== "string" &&
+			(typeof id !== "number" || !Number.isSafeInteger(id))
+		)
 			return error(-32600, "Invalid id");
+		if (busy?.(id)) return error(-32600, "Duplicate request id");
 		if (!object(params)) return error(-32602, "Invalid params", id);
 		if (method === "ping") return { id, result: {} };
 		if (
@@ -69,40 +88,39 @@ export async function serve(job: Job, policy: Policy, signal: AbortSignal) {
 			};
 		}
 		if (phase !== "ready") return error(-32002, "Not initialized", id);
-		if (method === "tools/list") return { id, result: { tools } };
+		if (method === "tools/list") return { id, result: { tools: catalog } };
 		if (method !== "tools/call") return error(-32601, "Method not found", id);
 		const { name, arguments: args = {} } = params;
 		if (
 			typeof name !== "string" ||
-			!tools.some((t) => t.name === name) ||
+			!catalog.some((t) => t.name === name) ||
 			!object(args)
 		)
 			return error(-32602, "Invalid tool or arguments", id);
-		const data = await call(name, args);
-		return {
-			id,
-			result: {
-				structuredContent: data,
-				content: [{ type: "text", text: JSON.stringify(data) }],
-				isError: "error" in data,
-			},
-		};
-	}
+		return { id, call: { name, args, meta: params._meta } };
+	};
+}
+export async function serve(job: Job, policy: Policy, signal: AbortSignal) {
+	const call = collectionTools(job, policy, signal);
+	const dispatch = protocol(tools);
 	for await (const line of lines()) {
 		if (signal.aborted) break;
-		let response: Awaited<ReturnType<typeof dispatch>>;
+		const message = dispatch(line);
+		let response: object | undefined;
 		try {
 			response =
-				line === undefined
-					? { id: null, error: { code: -32600, message: "Frame too large" } }
-					: await dispatch(JSON.parse(line));
-		} catch (error) {
+				message && "call" in message && message.call
+					? {
+							id: message.id,
+							result: toolResult(
+								await call(message.call.name, message.call.args),
+							),
+						}
+					: message;
+		} catch {
 			response = {
 				id: null,
-				error:
-					error instanceof SyntaxError
-						? { code: -32700, message: "Parse error" }
-						: { code: -32603, message: "Internal error" },
+				error: { code: -32603, message: "Internal error" },
 			};
 		}
 		if (signal.aborted) break;

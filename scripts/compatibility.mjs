@@ -30,6 +30,7 @@ if (
 const root = join(import.meta.dirname, "..");
 const dependencies = join(root, "node_modules");
 const mock = join(root, "test", "fixtures", "archive.js");
+const v08Revision = "27472e97c227c01894bbcb0beac00acac3fd20c0";
 const previousRevision = "9175ef067a951e6fb3ed845907a64d22c6074b0a";
 const legacyRevision = "1dd5161e1c911e7eb805d35e6bc9ebdc9f727b08";
 const preMediaRevision = "9aca896b8e834c397f9beb67c6ad5fdbae887113";
@@ -208,6 +209,42 @@ test("installed archive and consumer compatibility", async (t) => {
 	assert.equal(
 		previous.execute(["--version"]).stdout.trim(),
 		"agent-fetch/0.7.0",
+	);
+
+	await t.test(
+		"0.8.0 locked jobs replay and resume without a migration",
+		() => {
+			const v08 = install(workspace, "v08", v08Revision);
+			assert.equal(
+				v08.execute(["--version"]).stdout.trim(),
+				"agent-fetch/0.8.0",
+			);
+			const archive = join(workspace, "v08-archive");
+			const args = job(archive, "interrupted");
+			const partial = json(v08, ["collect", ...configured, ...args, "-q"], {
+				phase: "cancel",
+				status: 130,
+				allowRequests: true,
+			});
+			assert.ok(partial.pending && partial.items.length);
+			const saved = snapshot(archive);
+			assert.deepEqual(json(current, ["inspect", ...args]), partial);
+			assert.deepEqual(
+				json(current, ["verify", ...args]),
+				json(v08, ["verify", ...args]),
+			);
+			assert.deepEqual(snapshot(archive), saved);
+			const resumed = json(current, ["resume", ...configured, ...args, "-q"], {
+				allowRequests: true,
+			});
+			assert.equal(resumed.coverage, "COMPLETE");
+			assert.deepEqual(
+				resumed.items.slice(0, partial.items.length),
+				partial.items,
+			);
+			checkOriginals(archive, resumed);
+			assert.equal(json(current, ["verify", ...args]).verifiedComplete, true);
+		},
 	);
 
 	await t.test("previous public imports and offline CLI entry points", () => {

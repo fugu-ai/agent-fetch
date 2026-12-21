@@ -1,5 +1,6 @@
-import { mediaHint, matchesMedia } from "./media.js";
 import { readFileSync } from "node:fs";
+import { mediaHint, matchesMedia } from "./media.js";
+import { mime } from "../extraction/classify.js";
 import {
 	classifyResponse,
 	isDocumentUrl,
@@ -13,9 +14,39 @@ import {
 } from "../extraction/index.js";
 import type { Policy } from "./config.js";
 import { normalize } from "./config.js";
+import { allowedPath } from "./operator.js";
 import type { State, Event, Work, Gap, Reference, Artifact } from "./model.js";
 import { Stage, intact } from "./store.js";
 import type { Network } from "./network.js";
+
+// Only disclose known media types. A server can embed arbitrary strings even
+// in a syntactically valid subtype or parameter.
+const mediaTypes = new Set([
+	"application/atom+xml",
+	"application/csv",
+	"application/feed+json",
+	"application/gzip",
+	"application/json",
+	"application/msword",
+	"application/octet-stream",
+	"application/pdf",
+	"application/rss+xml",
+	"application/rtf",
+	"application/vnd.ms-excel",
+	"application/vnd.ms-powerpoint",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"application/xhtml+xml",
+	"application/xml",
+	"application/zip",
+	"text/csv",
+	"text/html",
+	"text/plain",
+	"text/rtf",
+	"text/tab-separated-values",
+	"text/xml",
+]);
 
 export function seeds(p: Policy): Work[] {
 	const work: Work[] = [];
@@ -60,27 +91,27 @@ function expand(
 			ref.kind = "document";
 		const { url, kind } = ref;
 		const u = new URL(url);
-		const doc =
-			kind === "document" ||
-			(!p.origins.includes(u.origin) && p.documentOrigins.includes(u.origin));
+		const pageOrigin = p.origins.includes(u.origin);
+		const documentOrigin = p.documentOrigins.includes(u.origin);
+		const listing = kind === "sitemap" || kind === "feed";
+		const doc = kind === "document" || (!pageOrigin && documentOrigin);
 		const depth =
 			kind === "sitemap"
 				? work.depth + 1
 				: work.kind === "sitemap"
 					? 0
 					: work.depth + 1;
-		if (
-			u.port ||
-			(!p.origins.includes(u.origin) && !p.documentOrigins.includes(u.origin))
-		) {
-			if (excluded++ >= p.maxEdges) {
-				reasons.add("EXCLUDED_EDGE_LIMIT");
-				if (kind !== "page") reasons.add("OUT_OF_SCOPE");
-				continue;
-			}
+		const outside =
+			u.port || (!pageOrigin && (!documentOrigin || (p.operator && listing)));
+		const deniedPath = p.operator && !allowedPath(p.operator, u);
+		if (outside || deniedPath) {
+			const reason = outside ? "OUT_OF_SCOPE" : "DENIED_URL";
+			const withinExcludedBudget = excluded++ < p.maxEdges;
+			if (!withinExcludedBudget) reasons.add("EXCLUDED_EDGE_LIMIT");
+			if (kind !== "page" || deniedPath) reasons.add(reason);
+			if (!withinExcludedBudget) continue;
 			ref.decision = "outside";
-			ref.reason = "OUT_OF_SCOPE";
-			if (kind !== "page") reasons.add("OUT_OF_SCOPE");
+			ref.reason = reason;
 		} else if (eligible++ >= p.maxEdges) {
 			reasons.add("EDGE_LIMIT");
 			continue;
@@ -122,6 +153,7 @@ export async function processWork(
 	network: Network,
 	work: Work,
 	prior?: Artifact,
+	preview?: (bytes: Buffer) => void,
 ): Promise<Event> {
 	const p = s.policy;
 	const { url } = work;
@@ -159,9 +191,17 @@ export async function processWork(
 	}
 	if (work.kind === "document" && s.items.length >= p.maxDocuments)
 		return gap("DOCUMENT_LIMIT", "acquisition");
-	let stage = new Stage(store);
+	const unretained = p.operator?.retainOriginals === false;
+	const previewLimit = preview ? (p.operator?.output.maxPreviewBytes ?? 0) : 0;
+	// A UTF-8 scalar can require up to three bytes beyond the preview boundary.
+	const captureBytes = previewLimit > 0 ? previewLimit + 3 : 0;
+	let stage = new Stage(
+		store,
+		unretained ? Math.max(8192, captureBytes) : undefined,
+	);
 	try {
 		const reuse =
+			!unretained &&
 			prior &&
 			prior.finalUrl === url &&
 			prior.varies === false &&
@@ -172,6 +212,7 @@ export async function processWork(
 				: undefined;
 		let response = await network.fetch(work, stage, reuse);
 		if (response.status === 304) {
+			if (unretained) return gap("UNMATCHED_304");
 			if (
 				reuse &&
 				response.url === url &&
@@ -187,7 +228,12 @@ export async function processWork(
 				return {
 					type: "acquired",
 					url,
-					item: { ...reuse, validated: true, fetchedAt: response.fetchedAt },
+					item: {
+						...reuse,
+						validated: true,
+						fetchedAt: response.fetchedAt,
+						...(p.operator && { status: response.status }),
+					},
 				};
 			}
 			// A 304 cannot supply an original. Retry once, through normal admission and accounting.
@@ -232,19 +278,38 @@ export async function processWork(
 			)
 		)
 			return gap("MEDIA_TYPE_MISMATCH", "acquisition");
-		if (!listing && (info.kind === "document" || mediaType)) {
+		const original = info.kind === "document" || mediaType;
+		// A one-target plan publishes the page itself. Preserve document-only
+		// scope and classification failures even when discovery is disabled.
+		const singlePage = p.single && !original;
+		if (singlePage) {
+			if (documentOnly || conflicts)
+				return gap(info.reason ?? "EXPECTED_DOCUMENT");
+			if (stage.size > p.maxPageBytes) return gap("PAGE_LIMIT");
+		}
+		if (!listing && (original || p.single)) {
 			if (s.map) return gap("UNEXPECTED_DOCUMENT");
-			if (stage.size > p.maxFileBytes || !stage.size)
+			if ((!singlePage && stage.size > p.maxFileBytes) || !stage.size)
 				return gap("INVALID_FILE_SIZE", "acquisition");
 			if (s.items.length >= p.maxDocuments)
 				return gap("DOCUMENT_LIMIT", "acquisition");
+			const contentType = headers["content-type"];
+			const reported = p.operator && contentType ? mime(contentType) : "";
+			const publicMediaType =
+				mediaType ??
+				(mediaTypes.has(reported) ? reported : undefined) ??
+				(p.operator && !contentType && info.kind === "html"
+					? "text/html"
+					: undefined);
 			const item = stage.publish(
 				{
 					url,
 					finalUrl,
 					fetchedAt,
 					conflicts: info.conflicts,
-					...(mediaType && { mediaType }),
+					...(publicMediaType && { mediaType: publicMediaType }),
+					...(p.operator && { status, contentType }),
+					...(singlePage && { page: true as const }),
 					varies: !!headers.vary,
 					etag: headers.etag,
 					lastModified: headers["last-modified"],
@@ -252,6 +317,7 @@ export async function processWork(
 				p.expectedSha256[url],
 			);
 			if (!item) return gap("DIGEST_MISMATCH", "acquisition");
+			if (unretained && preview) preview(stage.prefix(captureBytes));
 			return { type: "acquired", url, item };
 		}
 		if (documentOnly) return gap(info.reason ?? "EXPECTED_DOCUMENT");

@@ -6,37 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { convert } from "../index.js";
+import { convert, documentConverter } from "../index.js";
+import { probePdf } from "../probe.mjs";
 
 const html = Buffer.from("<h1>Hello</h1><p>Clean <strong>page</strong>.</p>");
-const pdf = makePdf();
+const pdf = probePdf();
 const useDocker = process.env.AGENT_FETCH_CONVERSION_DOCKER_TEST === "1";
 const worker = fileURLToPath(new URL("../convert.mjs", import.meta.url));
-
-function makePdf() {
-	const content = "BT /F1 12 Tf 36 100 Td (Hello from PDF) Tj ET\n";
-	const objects = [
-		"<< /Type /Catalog /Pages 2 0 R >>",
-		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-		`<< /Length ${content.length} >>\nstream\n${content}endstream`,
-	];
-	let source = "%PDF-1.4\n";
-	const offsets = objects.map((object, index) => {
-		const offset = source.length;
-		source += `${index + 1} 0 obj\n${object}\nendobj\n`;
-		return offset;
-	});
-	const xrefOffset = source.length;
-	source += "xref\n0 6\n0000000000 65535 f \n";
-	for (const offset of offsets)
-		source += `${String(offset).padStart(10, "0")} 00000 n \n`;
-	return Buffer.from(
-		source +
-			`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
-	);
-}
 
 test("rejects invalid options and oversized input before Docker", async () => {
 	const options = { format: "html", maxInputBytes: 2 };
@@ -79,15 +55,15 @@ test("built-in adapters convert synthetic HTML and PDF in a separate process", (
 	}
 });
 
-function conversionInEnv(env) {
+function conversionInEnv(env, expression = "convert(Buffer.from('synthetic'), { format: 'html' })") {
 	const moduleUrl = new URL("../index.js", import.meta.url);
 	const result = spawnSync(
 		process.execPath,
 		[
 			"--input-type=module",
 			"-e",
-			`import { convert } from ${JSON.stringify(moduleUrl.href)};
-     console.log(JSON.stringify(await convert(Buffer.from('synthetic'), { format: 'html' })))`,
+			`import { convert, documentConverter } from ${JSON.stringify(moduleUrl.href)};
+     console.log(JSON.stringify((await (${expression})) ?? null))`,
 		],
 		{ env: { ...process.env, ...env }, encoding: "utf8", timeout: 8000 },
 	);
@@ -274,4 +250,29 @@ test("Docker startup and delayed completion share one absolute deadline", async 
 		const result = await convert(html, { format: "html", timeoutMs: 100 });
 		assert.deepEqual(result, { status: "failed", reason: "timeout" });
 	}
+});
+
+test("document converter stays unavailable for a remote endpoint", () => {
+	assert.equal(
+		conversionInEnv({ DOCKER_CONTEXT: "", DOCKER_HOST: "ssh://remote.invalid" }, "documentConverter()"),
+		null,
+	);
+});
+
+test("document converter probes the image and enforces caller limits", {
+	skip: !useDocker,
+}, async () => {
+	const converter = await documentConverter();
+	assert.match(converter.version, /^sha256:[0-9a-f]{64}$/);
+	const limits = { timeoutMs: 5000, maxInputBytes: 4096, maxOutputBytes: 4096 };
+	assert.deepEqual(await converter.convert(pdf, { ...limits, format: "pdf" }), {
+		status: "converted",
+		format: "text",
+		text: "Hello from PDF",
+	});
+	assert.deepEqual(
+		await converter.convert(html, { ...limits, format: "html", maxOutputBytes: 1 }),
+		{ status: "failed", reason: "output-limit" },
+	);
+	assert.equal(await documentConverter({ image: `agent-fetch-missing:${randomUUID()}` }), undefined);
 });

@@ -24,3 +24,15 @@ export function convert(
 	input: Uint8Array,
 	options: ConversionOptions,
 ): Promise<ConversionResult>;
+
+export type DocumentConverterOptions = Pick<ConversionOptions, "image" | "memoryBytes">;
+export type DocumentConversionLimits = Required<
+	Pick<ConversionOptions, "format" | "timeoutMs" | "maxInputBytes" | "maxOutputBytes">
+>;
+
+export interface DocumentConverter {
+	version: string;
+	convert(input: Uint8Array, options: DocumentConversionLimits): Promise<ConversionResult>;
+}
+
+export function documentConverter(options?: DocumentConverterOptions): Promise<DocumentConverter | undefined>;

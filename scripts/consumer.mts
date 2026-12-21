@@ -18,13 +18,16 @@ export async function exercise(sink: Writable) {
 	const refs = extractLinks(page.body.toString(), page.url);
 	const meta = await streamFetch(origin, sink, { allow });
 	for await (const e of events(config, options)) {
-		if (e.type === "acquired") console.log(e.item.hash);
+		const kind: "admission" | "start" | "request" | "response" | "discover" | "acquired" | "gap" | "robots" | "stop" = e.type;
+		if (e.type === "acquired") console.log(kind, e.item.hash);
 		if (e.type === "discover") console.log(e.edges.length);
 		if (e.type === "stop") console.log(e.reason);
 	}
 	const report = await collect(config, options);
 	const coverage: "COMPLETE" | "PARTIAL" | "UNKNOWN" = report.coverage;
 	const checked = verify({ ...options, run: report.run });
+	const integrity: "VERIFIED" | "DAMAGED" = checked.integrity;
+	const mode: "map" | "collect" = checked.mode;
 	const verifiedComplete: boolean = checked.verifiedComplete;
-	return { coverage, refs, bytes: meta.bytes, verifiedComplete, browserBytes: browserPage.bytes };
+	return { integrity, mode, coverage, refs, bytes: meta.bytes, verifiedComplete, browserBytes: browserPage.bytes };
 }

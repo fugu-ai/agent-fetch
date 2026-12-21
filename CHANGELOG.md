@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- Start an opt-in local MCP server with `agent-fetch mcp --policy operator.json`. The operator sets destinations, retention, disclosure and limits. A trusted client can fetch one URL or collect from approved seeds.
+- Use a dedicated agent store. Request and byte allowances and origin pacing persist across runs and restarts. Keep the same effective policy to inspect or resume a run. Existing locked jobs keep their six tools, startup arguments and archive format.
+- Use `verifyArchive` in the library for agent archives. The locked collector’s `verify` retains its existing result types.
+- Save the returned run reference. Use `inspect` to obtain temporary artifact handles, `verify` to check integrity and coverage, and `read` to page through raw bytes or source text. A checkout-only launcher supports optional isolated HTML and PDF conversion.
+- Inspect committed work during acquisition, receive progress and cancel by request ID. Restart settles interrupted reservations without starting network work. Resume pending work explicitly.
+- The default installation still has no runtime dependencies. Publishing remains disabled.
+
 ## 0.8.0
 
 - Verify file integrity and collection coverage separately. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. The default integrity check and its exit codes are unchanged.
