@@ -176,7 +176,10 @@ export async function convert(input, options) {
 			cleanup.once("close", () => clearTimeout(cleanupTimer));
 			finish(failed(reason));
 		};
-		const timer = setTimeout(() => stop("timeout"), remaining);
+		const timer = setTimeout(
+			() => stop("timeout"),
+			Math.max(1, Math.ceil(deadline - performance.now())),
+		);
 		child.stdout.on("data", (chunk) => {
 			if (finished) return;
 			outputBytes += chunk.byteLength;
@@ -192,6 +195,7 @@ export async function convert(input, options) {
 		});
 		child.once("close", (code) => {
 			if (finished) return;
+			if (performance.now() >= deadline) return finish(failed("timeout"));
 			if (code !== 0 || inputError) {
 				finish(failed(exitReasons[code] ?? "converter-error"));
 				return;
@@ -201,6 +205,7 @@ export async function convert(input, options) {
 					fatal: true,
 					ignoreBOM: true,
 				}).decode(Buffer.concat(output, outputBytes));
+				if (performance.now() >= deadline) return finish(failed("timeout"));
 				finish({
 					status: "converted",
 					format: format === "html" ? "markdown" : "text",
@@ -210,6 +215,7 @@ export async function convert(input, options) {
 				finish(failed("converter-error"));
 			}
 		});
+		if (performance.now() >= deadline) return stop("timeout");
 		child.stdin.end(input);
 	});
 }

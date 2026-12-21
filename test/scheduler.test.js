@@ -721,3 +721,42 @@ test("media leaves require matching type and prefix and cannot expand an HTML pl
 	assert.ok(r.gaps.some((g) => g.reason === "ACCESS_RESTRICTED"));
 	assert.ok(!requests.includes(`${origin}/other.pdf`));
 });
+
+test("direct media paths take precedence over advisory HTML type hints", async (t) => {
+	const { job, requests } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url === `${origin}/`)
+			return { body: '<a href="/file.mp4" type="application/json">Video</a>' };
+		return {
+			body: Buffer.from(
+				"000000146674797069736f6d000000006d703432000000096d64617400",
+				"hex",
+			),
+			headers: { "Content-Type": "video/mp4" },
+		};
+	});
+	const policy = { ...base, directMedia: true };
+	const map = await collect(policy, { ...job, run: "preview", map: true });
+	assert.equal(map.edges[0].decision, "candidate");
+	assert.ok(!requests.includes(`${origin}/file.mp4`));
+	assert.equal((await collect(policy, job)).items[0].mediaType, "video/mp4");
+});
+
+test("ID3v2.4 footer must match its header before the audio frame", async (t) => {
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		const body = Buffer.from(
+			"4944330400100000000c5449543200000002000003413344490400100000000cfffb9064",
+			"hex",
+		);
+		if (url.endsWith("bad.mp3")) body[31]++;
+		return { body, headers: { "Content-Type": "audio/mpeg" } };
+	});
+	const seeds = [`${origin}/ok.mp3`, `${origin}/bad.mp3`];
+	const result = await collect({ ...base, seeds, directMedia: true }, job);
+	assert.deepEqual(
+		result.items.map((i) => i.url),
+		seeds.slice(0, 1),
+	);
+	assert.equal(result.gaps[0].reason, "MEDIA_TYPE_MISMATCH");
+});

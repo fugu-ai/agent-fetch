@@ -236,3 +236,42 @@ test("Docker bounds a custom converter and refuses to run without enforced memor
 	assert.equal(unbounded.status, 78, unbounded.stderr);
 	assert.equal(unbounded.stdout, "");
 });
+
+test("Docker startup and delayed completion share one absolute deadline", async (t) => {
+	const { default: processes } = await import("node:child_process");
+	const { syncBuiltinESMExports } = await import("node:module");
+	const { EventEmitter } = await import("node:events");
+	const { PassThrough } = await import("node:stream");
+	const previous = process.env.DOCKER_HOST;
+	const context = process.env.DOCKER_CONTEXT;
+	process.env.DOCKER_HOST = "unix:///synthetic.sock";
+	delete process.env.DOCKER_CONTEXT;
+	let now = 0;
+	let startup = 0;
+	t.mock.method(performance, "now", () => now);
+	const mock = t.mock.method(processes, "spawn", () => {
+		const child = Object.assign(new EventEmitter(), {
+			stdin: new PassThrough(),
+			stdout: new PassThrough(),
+			kill() {},
+		});
+		now += startup;
+		queueMicrotask(() => {
+			now += 200;
+			child.emit("close", 0);
+		});
+		return child;
+	});
+	syncBuiltinESMExports();
+	t.after(() => {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+		if (previous === undefined) delete process.env.DOCKER_HOST;
+		else process.env.DOCKER_HOST = previous;
+		if (context !== undefined) process.env.DOCKER_CONTEXT = context;
+	});
+	for (startup of [0, 200]) {
+		const result = await convert(html, { format: "html", timeoutMs: 100 });
+		assert.deepEqual(result, { status: "failed", reason: "timeout" });
+	}
+});

@@ -49,7 +49,15 @@ export function matchesMedia(
 				if (b >= 128) return false;
 				size = size * 128 + b;
 			}
-			const frame = 10 + size;
+			let frame = 10 + size;
+			if (prefix[3] === 4 && prefix[5] & 0x10) {
+				if (
+					!tag(frame, "3DI") ||
+					!prefix.subarray(frame + 3, frame + 10).equals(prefix.subarray(3, 10))
+				)
+					return false;
+				frame += 10;
+			}
 			// Require an MPEG Layer III header after the tag, within the bounded prefix.
 			if (frame + 4 > prefix.length || prefix[frame] !== 0xff) return false;
 			const flags = prefix[frame + 1],

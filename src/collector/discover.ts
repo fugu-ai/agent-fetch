@@ -52,7 +52,11 @@ function expand(
 		eligible = s.edges.length - excluded;
 	for (const edge of result.edges) {
 		const ref: Reference = { ...edge, parent, decision: "queued" };
-		if (p.directMedia && ref.kind === "page" && mediaHint(ref.url))
+		if (
+			p.directMedia &&
+			(ref.kind === "page" || ref.method === "html") &&
+			mediaHint(ref.url)
+		)
 			ref.kind = "document";
 		const { url, kind } = ref;
 		const u = new URL(url);
