@@ -289,7 +289,7 @@ export function publicScope(policy: Policy) {
 	};
 }
 
-function coverageReport(s: State) {
+export function coverageIndex(s: State) {
 	const problems = new Map<
 		string,
 		Map<string, Gap & { stage: NonNullable<Gap["stage"]> }>
@@ -339,6 +339,10 @@ function coverageReport(s: State) {
 			evidence,
 		};
 	}
+	return { overall: assess(s.seen.keys()), assess };
+}
+function coverageReport(s: State) {
+	const { overall, assess } = coverageIndex(s);
 	const sources = s.roots.map((w) => {
 		// Follow duplicate references too, so every root sees shared failures.
 		const reachable = new Set([w.url]);
@@ -351,7 +355,7 @@ function coverageReport(s: State) {
 			...assess(reachable),
 		};
 	});
-	return { ...assess(s.seen.keys()), sources };
+	return { ...overall, sources };
 }
 export function validHash(hash: string) {
 	return /^[a-f0-9]{64}$/.test(hash);

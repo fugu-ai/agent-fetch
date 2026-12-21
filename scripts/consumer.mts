@@ -1,5 +1,5 @@
 import { allowOrigins, safeFetch, streamFetch } from "@fugu-ai/agent-fetch";
-import { collect, events, type CollectionConfig } from "@fugu-ai/agent-fetch/collector";
+import { collect, events, verify, type CollectionConfig } from "@fugu-ai/agent-fetch/collector";
 import { extractLinks } from "@fugu-ai/agent-fetch/extraction";
 import type { Writable } from "node:stream";
 
@@ -19,5 +19,7 @@ export async function exercise(sink: Writable) {
 	}
 	const report = await collect(config, options);
 	const coverage: "COMPLETE" | "PARTIAL" | "UNKNOWN" = report.coverage;
-	return { coverage, refs, bytes: meta.bytes };
+	const checked = verify({ ...options, run: report.run });
+	const verifiedComplete: boolean = checked.verifiedComplete;
+	return { coverage, refs, bytes: meta.bytes, verifiedComplete };
 }

@@ -1,3 +1,4 @@
+import { verifySnapshot } from "./verification.js";
 import { dispatch } from "./schedule.js";
 import { randomUUID } from "node:crypto";
 import { FetchError } from "../index.js";
@@ -186,18 +187,11 @@ export function inspect(job: Job) {
 	return read(job, (_, state) => summary(job.run, state));
 }
 export function verify(job: Job) {
-	return read(job, (db, state) => {
-		const failed = state.items
-			.filter((item) => !intact(job.store, item))
-			.map((item) => ({ url: publicUrl(item.url), hash: item.hash }));
-		return {
-			run: job.run,
-			ok: !failed.length,
-			checked: state.items.length,
-			reconciliation: db.reconciliation(),
-			failed,
-		};
-	});
+	return read(job, (db, state) => ({
+		run: job.run,
+		...verifySnapshot(job.store, state),
+		reconciliation: db.reconciliation(),
+	}));
 }
 // Compare sets of recorded link descriptions, ignoring order and scheduling decisions.
 function descriptions(state: State) {

@@ -166,6 +166,21 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 	const { cwd, execute } = install(t);
 	const store = join(cwd, "archive");
 	const args = (run, storePath = store) => ["--store", storePath, "--run", run];
+	function strictVerify(run, expected, status = 1) {
+		const { report, requests } = execute(
+			["verify", "--require-complete", ...args(run)],
+			{ status },
+		);
+		assert.deepEqual(requests, []);
+		assert.equal(report.coverage, expected.coverage);
+		assert.equal(report.discovery, expected.discovery);
+		assert.equal(report.acquisition, expected.acquisition);
+		assert.equal(report.mode, expected.mode);
+		assert.equal(report.gapCount, expected.gaps.length);
+		assert.equal(report.pending, expected.pending);
+		assert.equal(report.verifiedComplete, status === 0);
+		return report;
+	}
 	const collect = (run, storePath) => [
 		"collect",
 		"--config",
@@ -191,6 +206,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 	}
 	assert.deepEqual(execute(["inspect", ...args("first")]).report, first);
 	assert.equal(execute(["verify", ...args("first")]).report.ok, true);
+	assert.equal(strictVerify("first", first, 0).integrity, "VERIFIED");
 	const manifest = readFileSync(
 		join(store, "runs", "first", "manifest.jsonl"),
 		"utf8",
@@ -293,6 +309,10 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			assert.equal(report.coverage, "PARTIAL");
 			assert.equal(report.items.length, expected.size);
 			assert.ok(report.gaps.some((g) => g.reason === "PAGINATION_INCOMPLETE"));
+			const verified = strictVerify("cycle", report);
+			assert.equal(verified.integrity, "VERIFIED");
+			assert.equal(verified.ok, true);
+			assert.deepEqual(execute(["verify", ...args("cycle")]).report, verified);
 		},
 	);
 
@@ -305,6 +325,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			["/robots.txt"],
 		);
 		assert.equal(denied.report.coverage, "PARTIAL");
+		strictVerify("denied", denied.report);
 		assert.ok(denied.report.gaps.some((g) => g.reason === "ROBOTS_DENIED"));
 		assert.deepEqual(
 			denied.report.items.map((i) => i.url),
@@ -315,6 +336,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 	await t.test("empty feed needs explicit exhaustion evidence", () => {
 		const ambiguous = execute(collect("ambiguous"), { phase: "empty" }).report;
 		assert.equal(ambiguous.coverage, "UNKNOWN");
+		strictVerify("ambiguous", ambiguous);
 		assert.deepEqual(ambiguous.gaps, [
 			{ url: `${site}/feed`, reason: "EMPTY_FEED" },
 		]);
@@ -358,6 +380,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 		assert.equal(lines.length, 1);
 		assert.equal(report.coverage, "COMPLETE");
 		assert.deepEqual(report.items, []);
+		strictVerify("preview", report);
 		assert.ok(!requests.some((r) => /\.(?:csv|pdf)$/.test(r.path)));
 		assert.deepEqual(
 			new Set(
@@ -650,6 +673,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 		writeFileSync(blobPath(store, digest), "tampered");
 		const { report } = execute(["verify", ...args("first")], { status: 1 });
 		assert.equal(report.ok, false);
+		assert.equal(strictVerify("first", first).integrity, "DAMAGED");
 		assert.ok(
 			JSON.stringify(report).includes(digest) ||
 				JSON.stringify(report).includes(table),
@@ -810,4 +834,10 @@ test("installed MCP matches the CLI on a synthetic archive", {
 	}
 	const verified = await value("verify", { job });
 	assert.equal(verified.ok, true);
+	assert.equal(verified.verifiedComplete, true);
+	assert.equal(verified.integrity, "VERIFIED");
+	assert.equal(verified.coverage, report.coverage);
+	assert.equal(verified.gapCount, 0);
+	assert.equal(verified.failed, 0);
+	assert.equal("reconciliation" in verified, false);
 });
