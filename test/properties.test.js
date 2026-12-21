@@ -191,6 +191,11 @@ function assertAccounting({ requests, log, report }, sample) {
 		else assert.equal(actual.search, "");
 		rawByPublic.set(reservation.url, raw);
 		assert.ok(reservation.limit <= report.scope.maxBytes - bytes);
+		if (new URL(raw).pathname.endsWith(".pdf"))
+			assert.equal(
+				reservation.limit,
+				Math.min(report.scope.maxFileBytes, report.scope.maxBytes - bytes),
+			);
 		assert.ok(response.bytes >= 0 && response.bytes <= reservation.limit);
 		const reply = sample.routes.get(raw);
 		const length = Buffer.byteLength(reply.body);
@@ -324,11 +329,48 @@ test("generated collection and per-file limits bound redirects and body accounti
 			const run = await runFixture(serve, sample, policy);
 			assert.deepEqual(run.requests, boundedRequests(sample, policy));
 			assertAccounting(run, sample);
-			if (run.report.coverage === "COMPLETE") {
-				assert.deepEqual(run.requests, sample.expectedRequests);
-				assert.equal(run.report.items.length, 1);
-			}
+			const complete =
+				scenario.terminal === "allowed" &&
+				policy.maxRequests >= sample.expectedRequests.length &&
+				policy.maxBytes >= totalBytes(sample) &&
+				policy.maxFileBytes >= Buffer.byteLength(sample.pdf);
+			assert.equal(run.report.coverage, complete ? "COMPLETE" : "PARTIAL");
+			assert.equal(run.report.items.length, Number(complete));
 		}),
 		40,
 	);
+});
+
+function totalBytes(sample) {
+	return sample.expectedRequests.reduce(
+		(sum, url) => sum + Buffer.byteLength(sample.routes.get(url).body),
+		0,
+	);
+}
+
+test("each terminal budget accepts the exact cost and rejects one unit less", async (t) => {
+	const serve = offline(t);
+	const sample = fixture({
+		marker: 1,
+		redirects: [301],
+		aliasStatus: 302,
+		terminalStatus: 307,
+		terminal: "allowed",
+		copies: 2,
+		pdfPadding: 10,
+	});
+	const exact = {
+		maxRequests: sample.expectedRequests.length,
+		maxBytes: totalBytes(sample),
+		maxFileBytes: Buffer.byteLength(sample.pdf),
+	};
+	for (const field of [null, ...Object.keys(exact)]) {
+		const limits = { ...exact };
+		if (field) limits[field]--;
+		const run = await runFixture(serve, sample, limits);
+		assertAccounting(run, sample);
+		assert.deepEqual(run.requests, boundedRequests(sample, limits));
+		assert.equal(run.report.coverage, field ? "PARTIAL" : "COMPLETE");
+		assert.equal(run.report.items.length, field ? 0 : 1);
+	}
 });
