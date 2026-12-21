@@ -20,6 +20,7 @@ Imports through the old bare package name must move to `@fugu-ai/agent-fetch` an
 ## Optional tools in the source checkout
 
 - [Offline coverage study](docs/coverage-study.md) compares ordinary links, sitemaps, feeds and embedded data under the same budgets. Run `npm run study:coverage` to reproduce it.
+- [Packed CLI performance](docs/performance.md) compares startup, time to the first retained file, memory, transfer costs and verified results across two revisions.
 - [Isolated conversion](extras/conversion/README.md) converts retained HTML to Markdown or PDFs to text using a separate, locally built container. The caller selects the input bytes and handles conversion failures separately. The main package installs no converters.
 
 ## Collect an archive
