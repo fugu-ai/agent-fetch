@@ -18,6 +18,10 @@
     "./extraction": {
       "types": "./dist/extraction/index.d.ts",
       "import": "./dist/extraction/index.js"
+    },
+    "./httpcloak": {
+      "types": "./dist/transport/httpcloak.d.ts",
+      "import": "./dist/transport/httpcloak.js"
     }
   },
   "files": [
@@ -40,7 +44,16 @@
     "@biomejs/biome": "^2.3.0",
     "@types/node": "^22.0.0",
     "fast-check": "^4.11.0",
+    "httpcloak": "1.7.4",
     "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "httpcloak": ">=1.7.4 <2"
+  },
+  "peerDependenciesMeta": {
+    "httpcloak": {
+      "optional": true
+    }
   },
   "license": "SEE LICENSE IN LICENSE",
   "bin": {
