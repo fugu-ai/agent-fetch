@@ -427,3 +427,24 @@ test("pruned references carry the exact limiting rule", async (t) => {
 	assert.equal(result.edges[0].decision, "pruned");
 	assert.equal(result.edges[0].reason, "DEPTH_LIMIT");
 });
+
+test("a 304 on an extensionless document cannot exceed the item limit", async (t) => {
+	let second = false;
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt") || (!second && url.endsWith("early.pdf")))
+			return { status: 404 };
+		if (second && url.endsWith("/flex")) return { status: 304 };
+		return { body: "%PDF-1.7", headers: { ETag: '"a"' } };
+	});
+	const config = {
+		...base,
+		maxDocuments: 1,
+		seeds: [`${origin}/early.pdf`, `${origin}/flex`],
+	};
+	await collect(config, job);
+	second = true;
+	const report = await collect(config, { ...job, run: "second" });
+	assert.equal(report.items.length, 1);
+	assert.equal(report.acquisition, "PARTIAL");
+	assert.equal(report.gaps[0].reason, "DOCUMENT_LIMIT");
+});

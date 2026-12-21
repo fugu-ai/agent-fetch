@@ -110,13 +110,20 @@ export function plan(config: CollectionConfig): Policy {
 			throw new Error("Invalid or duplicate expected SHA-256");
 		expectedSha256[key] = digest;
 	}
+	const seeds = sources("seeds"),
+		feeds = sources("feeds");
+	const feedSet = new Set(feeds);
+	if (sitemap !== "only" && seeds.some((url) => feedSet.has(url)))
+		throw new Error(
+			"A URL has conflicting source roles. Choose either seeds or feeds.",
+		);
 	return {
 		expectedSha256,
 		...numeric,
 		origins: origins.map((s) => new URL(s).origin),
 		documentOrigins: documents.map((s) => new URL(s).origin),
-		seeds: sources("seeds"),
-		feeds: sources("feeds"),
+		seeds,
+		feeds,
 		sitemap,
 		embedded,
 		robotsUnavailable,

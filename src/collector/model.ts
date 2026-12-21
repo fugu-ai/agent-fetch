@@ -73,6 +73,7 @@ export type Event =
 	| { type: "stop"; reason: string };
 export type RecordEntry = { event: Event; elapsed: number; at: string };
 export class State {
+	constructor(private readonly legacy = false) {}
 	readonly robots = new Map<string, Extract<Event, { type: "robots" }>>();
 	readonly roots: Work[] = [];
 	readonly outcomes = new Map<
@@ -161,9 +162,28 @@ export class State {
 					!Number.isSafeInteger(e.item.bytes) ||
 					e.item.bytes <= 0 ||
 					e.item.bytes > this.policy.maxFileBytes ||
-					this.items.length >= this.policy.maxDocuments)
+					(!this.legacy && this.items.length >= this.policy.maxDocuments))
 			)
 				throw new Error("Invalid artifact");
+			// Preserve what the old writer committed without treating an overrun as complete.
+			if (
+				this.legacy &&
+				e.type === "acquired" &&
+				this.items.length >= this.policy.maxDocuments
+			)
+				this.gaps.push({
+					url: e.url,
+					reason: "DOCUMENT_LIMIT",
+					stage: "acquisition",
+				});
+			if (
+				this.legacy &&
+				e.type === "discover" &&
+				!e.edges.length &&
+				!e.gaps.length &&
+				this.queue.get(e.url)?.kind === "page"
+			)
+				this.gaps.push({ url: e.url, reason: "EMPTY_LISTING" });
 			this.queue.delete(e.url);
 			if (e.type === "gap")
 				this.outcomes.set(e.url, {
@@ -197,7 +217,14 @@ export class State {
 		}
 		if (e.type === "start" || e.type === "discover") {
 			for (const work of e.next) {
-				if (this.seen.has(work.url)) continue;
+				if (this.seen.has(work.url)) {
+					if (e.type === "start" && this.seen.get(work.url)?.kind !== work.kind)
+						this.gaps.push({
+							url: work.url,
+							reason: "CONFLICTING_SOURCE_ROLES",
+						});
+					continue;
+				}
 				this.seen.set(work.url, work);
 				if (this.map && work.kind === "document") {
 					this.outcomes.set(work.url, { state: "candidate" });

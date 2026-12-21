@@ -225,7 +225,7 @@ export class Journal {
 		}
 	}
 	load(run = this.job.run, optional = false) {
-		const state = new State();
+		const state = new State(!this.key);
 		for (const entry of this.records(run)) state.apply(entry);
 		if (!state.policy && !optional) throw new Error("Unknown run");
 		return state;

@@ -149,3 +149,70 @@ test("unsafe key mode blocks replay until restored", async (t) => {
 	chmodSync(path, 0o600);
 	assert.equal(inspect(job).pending, 1);
 });
+
+test("one source cannot be scheduled under conflicting roles", () => {
+	assert.throws(
+		() => plan({ ...config, feeds: [url + "#section"] }),
+		/conflicting source roles/,
+	);
+});
+test("legacy replay retains excess original references and flags ambiguous nested listings", (t) => {
+	const job = workspace(t);
+	const db = new DatabaseSync(join(job.store, "collection.sqlite"));
+	const root = { url, kind: "page", depth: 0 };
+	const next = ["first", "second", "empty"].map((name) => ({
+		url: `${origin}/${name}`,
+		kind: "page",
+		depth: 1,
+	}));
+	const policy = plan({ ...config, maxDocuments: 1 });
+	db.exec(
+		"CREATE TABLE events(id INTEGER PRIMARY KEY, run TEXT NOT NULL, record TEXT NOT NULL)",
+	);
+	function append(event) {
+		db.prepare("INSERT INTO events(run,record) VALUES(?,?)").run(
+			job.run,
+			JSON.stringify({ event, at: new Date(0).toISOString(), elapsed: 0 }),
+		);
+	}
+	try {
+		append({ type: "start", version: 1, policy, map: false, next: [root] });
+		append({
+			type: "discover",
+			url,
+			edges: next.map((w) => ({
+				...w,
+				parent: url,
+				decision: "queued",
+				method: "html",
+			})),
+			gaps: [],
+			next,
+		});
+		for (const work of next.slice(0, 2))
+			append({
+				type: "acquired",
+				url: work.url,
+				item: {
+					url: work.url,
+					finalUrl: work.url,
+					hash: "a".repeat(64),
+					bytes: 12,
+					validated: true,
+				},
+			});
+		append({
+			type: "discover",
+			url: next[2].url,
+			edges: [],
+			gaps: [],
+			next: [],
+		});
+	} finally {
+		db.close();
+	}
+	const result = inspect(job);
+	assert.equal(result.items.length, 2);
+	assert.equal(result.acquisition, "PARTIAL");
+	assert.equal(result.discovery, "UNKNOWN");
+});

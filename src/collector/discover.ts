@@ -154,6 +154,8 @@ export async function processWork(
 			finalUrl === url &&
 			response.redirects.length === 0
 		) {
+			if (s.items.length >= p.maxDocuments)
+				return gap("DOCUMENT_LIMIT", "acquisition");
 			if (!intact(store, reuse)) return gap("MISSING_BLOB", "acquisition");
 			return {
 				type: "acquired",
