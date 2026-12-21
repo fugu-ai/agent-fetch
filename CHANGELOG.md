@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **Import migration** — Use `@fugu-ai/agent-fetch`, `@fugu-ai/agent-fetch/collector` and `@fugu-ai/agent-fetch/extraction`. The executable remains `agent-fetch`. Publishing stays disabled.
+- Bound standalone fallback to four dials per hop by default. Share a hard limit of 32 outstanding system lookups across package copies and workers created after import. Lower it per request with `maxLookups`.
+- Decode HTML named and numeric references, skip unusable charset hints and recover more links from malformed markup. Decoded references can change the URLs and labels recorded on a revisit.
+- Add an opt-in local MCP command scoped to one operator-configured job. Inspect coverage and read verified original bytes using session handles. Existing stores need no migration.
+
 ## 0.5.0
 
 - Explain missing items, distinguish link metadata changes from changed originals and show transfer totals and comparable scan history.
