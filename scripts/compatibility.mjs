@@ -19,7 +19,7 @@ import { test } from "node:test";
 // A node:test filter can silently skip the entire compatibility suite.
 if (
 	[process.env.NODE_OPTIONS, ...process.execArgv].some((value) =>
-		value?.includes("--test-"),
+		value?.includes("--test"),
 	)
 ) {
 	throw new Error(
