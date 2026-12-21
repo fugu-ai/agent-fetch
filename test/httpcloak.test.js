@@ -325,25 +325,56 @@ test("cancelling an outstanding proxy request releases admission without retry",
 	assert.equal(released, 1);
 });
 
-test("a header rejection closes a streaming 502 before the first body read", async (t) => {
+for (const [reason, headers] of [
+	["declared length", { "content-length": "4096" }],
+	["streamed bytes", {}],
+]) {
+	test(`a 502 rejected by ${reason} closes without waiting for another chunk`, async (t) => {
+		mockLookup(t);
+		const source = new Readable({ read() {} });
+		source.statusCode = 502;
+		source.headers = headers;
+		source.push(Buffer.alloc(2048, 65));
+		t.after(() => source.destroy());
+		t.mock.method(http, "get", (_options, callback) => {
+			queueMicrotask(() => callback(source));
+			return source;
+		});
+		await assert.rejects(
+			safeFetch(origin, {
+				allow: allowOrigins([origin]),
+				transport: httpcloakTransport(),
+				maxBytes: 1,
+				timeoutMs: 1500,
+			}),
+			{ code: "TOO_LARGE" },
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(source.closed, true);
+	});
+}
+
+test("ordinary 502 bodies survive prefix inspection exactly once", async (t) => {
 	mockLookup(t);
-	const source = new Readable({ read() {} });
-	source.statusCode = 502;
-	source.headers = { "content-length": "4096" };
-	source.push(Buffer.alloc(2048, 65));
-	t.after(() => source.destroy());
+	let source;
 	t.mock.method(http, "get", (_options, callback) => {
 		queueMicrotask(() => callback(source));
 		return source;
 	});
-	await assert.rejects(
-		safeFetch(origin, {
+	for (const size of [0, 1, 2047, 2048, 2049, 8192]) {
+		const body = Buffer.from("abcd".repeat(2048)).subarray(0, size);
+		source = new Readable({ read() {} });
+		source.statusCode = 502;
+		source.headers = {};
+		source.complete = true;
+		if (size) source.push(body);
+		source.push(null);
+		const page = await safeFetch(origin, {
 			allow: allowOrigins([origin]),
 			transport: httpcloakTransport(),
-			maxBytes: 1,
-		}),
-		{ code: "TOO_LARGE" },
-	);
-	await new Promise((resolve) => setImmediate(resolve));
-	assert.equal(source.closed, true);
+		});
+		assert.equal(page.status, 502);
+		assert.equal(page.wireBytes, size);
+		assert.deepEqual(page.body, body);
+	}
 });

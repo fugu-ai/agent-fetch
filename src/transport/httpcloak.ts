@@ -130,28 +130,18 @@ function peek(
 }
 
 function replay(prefix: Buffer, source: TransportResponse): TransportResponse {
-	let completed = false;
-	const out = Readable.from(
-		(async function* () {
-			try {
-				if (prefix.length) yield prefix;
-				if (!source.readableEnded)
-					for await (const chunk of source) yield chunk;
-				completed = true;
-			} finally {
-				if (!source.readableEnded) source.destroy();
-			}
-		})(),
-		{ objectMode: false },
-	) as TransportResponse;
-	// Header checks can destroy the wrapper before the generator ever starts.
-	out.once("close", () => source.destroy());
+	// Keep the live response in the transfer pipeline so cancellation destroys
+	// it immediately, even while the next chunk is still outstanding.
+	if (!source.readableEnded) {
+		source.unshift(prefix);
+		return source;
+	}
+	// A short body can reach EOF during inspection. Node disallows unshift
+	// after the end event, and the entire body is already in memory.
+	const out = Readable.from([prefix], { objectMode: false }) as TransportResponse;
 	out.statusCode = source.statusCode;
 	out.headers = source.headers;
-	out.complete = false;
-	out.once("end", () => {
-		out.complete = completed;
-	});
+	out.complete = source.complete;
 	return out;
 }
 
