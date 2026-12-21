@@ -14,7 +14,10 @@ function workspace(t) {
 }
 test("planning requires an explicit scope and validates every option", () => {
 	assert.equal(plan(config).seeds[0], `${origin}/`);
+	assert.deepEqual(plan({ ...config, directMedia: false }), plan(config));
 	for (const bad of [
+		{ directMedia: "yes" },
+		{ proxy: "http://proxy.invalid" },
 		{ origins: [] },
 		{ seeds: [] },
 		{ origins: ["https://elsewhere.org"] },

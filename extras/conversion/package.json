@@ -1,0 +1,22 @@
+{
+  "name": "@fugu-ai/agent-fetch-conversion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:docker": "AGENT_FETCH_CONVERSION_DOCKER_TEST=1 node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@mdream/js": "2.3.0",
+    "unpdf": "3.1.0"
+  },
+  "license": "SEE LICENSE IN ../../LICENSE"
+}

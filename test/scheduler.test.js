@@ -627,3 +627,136 @@ test("excluded evidence survives exhaustion of the eligible allowance", async (t
 		"OUT_OF_SCOPE",
 	]);
 });
+
+test("direct media uses normal leaf budgets, pins, mapping and resume policy", async (t) => {
+	const url = `${origin}/clip.mp4?token=private`;
+	const body = Buffer.from(
+		"000000146674797069736f6d000000006d703432000000096d64617400",
+		"hex",
+	);
+	const { job, requests } = harness(t, (target) => {
+		if (target.endsWith("robots.txt")) return { status: 404 };
+		if (target === `${origin}/`)
+			return { body: '<a href="/clip.mp4?token=private">Clip</a>' };
+		return { body, headers: { "Content-Type": "video/mp4; codecs=avc1" } };
+	});
+	const config = { ...base, directMedia: true, maxDepth: 0 };
+	const preview = await collect(config, { ...job, run: "preview", map: true });
+	assert.equal(preview.edges[0].decision, "candidate");
+	assert.ok(!requests.includes(url));
+	const result = await collect(config, job);
+	assert.equal(result.coverage, "COMPLETE");
+	assert.equal(result.items[0].mediaType, "video/mp4");
+	assert.equal(result.items[0].bytes, body.length);
+	assert.ok(!JSON.stringify(result).includes("private"));
+	assert.deepEqual(inspect(job), result);
+	await assert.rejects(collect(base, { ...job, resume: true }), /policy/);
+	const seeded = { ...config, seeds: [url] };
+	for (const [run, options, reason] of [
+		["pin", { expectedSha256: { [url]: "0".repeat(64) } }, "DIGEST_MISMATCH"],
+		["limit", { maxFileBytes: body.length - 1 }, "TOO_LARGE"],
+	]) {
+		const r = await collect({ ...seeded, ...options }, { ...job, run });
+		assert.equal(r.items.length, 0);
+		assert.equal(r.gaps[0].reason, reason);
+		assert.equal(r.acquisition, "PARTIAL");
+	}
+	const off = await collect({ ...base, seeds: [url] }, { ...job, run: "off" });
+	assert.equal(off.items.length, 0);
+});
+
+test("media leaves require matching type and prefix and cannot expand an HTML player", async (t) => {
+	const { job, requests } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url.endsWith(".mp3")) {
+			const body = Buffer.from("49443304000000000000fffb9064", "hex");
+			if (url.endsWith("truncated.mp3")) body[9] = 32;
+			if (url.endsWith("tag.mp3")) body.fill(0, 10);
+			return { body, headers: { "Content-Type": "audio/mpeg" } };
+		}
+		if (url.endsWith("login.mp4")) return { status: 403 };
+		if (url.endsWith("player.mp4"))
+			return {
+				body: '<a href="/other.pdf">More</a>',
+				headers: { "Content-Type": "text/html" },
+			};
+		if (url.endsWith("empty.wav"))
+			return {
+				body: Buffer.concat([
+					Buffer.from("524946462400000057415645", "hex"),
+					Buffer.alloc(32),
+				]),
+				headers: { "Content-Type": "audio/wav" },
+			};
+		if (url.endsWith("bad.wav"))
+			return { body: "%PDF-1.5", headers: { "Content-Type": "audio/wav" } };
+		return {
+			body: Buffer.from(
+				"524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
+				"hex",
+			),
+			headers: {
+				"Content-Type": url.endsWith("wrong.mp4") ? "video/mp4" : "audio/wav",
+			},
+		};
+	});
+	const seeds = [
+		"ok.wav",
+		"ok.mp3",
+		"truncated.mp3",
+		"empty.wav",
+		"tag.mp3",
+		"bad.wav",
+		"wrong.mp4",
+		"login.mp4",
+		"player.mp4",
+	].map((name) => `${origin}/${name}`);
+	const r = await collect({ ...base, seeds, directMedia: true }, job);
+	assert.deepEqual(r.items.map((i) => i.mediaType).sort(), [
+		"audio/mpeg",
+		"audio/wav",
+	]);
+	assert.equal(r.acquisition, "PARTIAL");
+	assert.equal(r.gaps.length, 7);
+	assert.ok(r.gaps.some((g) => g.reason === "ACCESS_RESTRICTED"));
+	assert.ok(!requests.includes(`${origin}/other.pdf`));
+});
+
+test("direct media paths take precedence over advisory HTML type hints", async (t) => {
+	const { job, requests } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url === `${origin}/`)
+			return { body: '<a href="/file.mp4" type="application/json">Video</a>' };
+		return {
+			body: Buffer.from(
+				"000000146674797069736f6d000000006d703432000000096d64617400",
+				"hex",
+			),
+			headers: { "Content-Type": "video/mp4" },
+		};
+	});
+	const policy = { ...base, directMedia: true };
+	const map = await collect(policy, { ...job, run: "preview", map: true });
+	assert.equal(map.edges[0].decision, "candidate");
+	assert.ok(!requests.includes(`${origin}/file.mp4`));
+	assert.equal((await collect(policy, job)).items[0].mediaType, "video/mp4");
+});
+
+test("ID3v2.4 footer must match its header before the audio frame", async (t) => {
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		const body = Buffer.from(
+			"4944330400100000000c5449543200000002000003413344490400100000000cfffb9064",
+			"hex",
+		);
+		if (url.endsWith("bad.mp3")) body[31]++;
+		return { body, headers: { "Content-Type": "audio/mpeg" } };
+	});
+	const seeds = [`${origin}/ok.mp3`, `${origin}/bad.mp3`];
+	const result = await collect({ ...base, seeds, directMedia: true }, job);
+	assert.deepEqual(
+		result.items.map((i) => i.url),
+		seeds.slice(0, 1),
+	);
+	assert.equal(result.gaps[0].reason, "MEDIA_TYPE_MISMATCH");
+});

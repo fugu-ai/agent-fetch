@@ -13,9 +13,14 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.6.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.7.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 Imports through the old bare package name must move to `@fugu-ai/agent-fetch` and its subpaths. The command name and local store layout are unchanged from 0.5.
+
+## Optional tools in the source checkout
+
+- [Offline coverage study](docs/coverage-study.md) compares ordinary links, sitemaps, feeds and embedded data under the same budgets. Run `npm run study:coverage` to reproduce it.
+- [Isolated conversion](extras/conversion/README.md) converts retained HTML to Markdown or PDFs to text using a separate, locally built container. The caller selects the input bytes and handles conversion failures separately. The main package installs no converters.
 
 ## Collect an archive
 
@@ -53,6 +58,12 @@ agent-fetch diff --from first --to second
 - `list` returns runs in start order. Each row gives the latest `lastAttempted` and `lastSuccessful` run IDs for that mode and policy in journal update order. Only COMPLETE counts as successful. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run. The store-wide `reconciliation` inventory lists unreferenced digests and staging filenames. An active writer may still be using them.
 - `diff` compares requested document URLs and hashes. `metadataChanged` flags equal bytes with changed link descriptions or sources. `transfer` gives requests and charged bytes for each run. `missing` explains each absence with a reason and, where available, one direct or nearest upstream gap along the earlier discovery path. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following a complete baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
 
+### Collect direct audio and video files
+
+Set `"directMedia": true` in the collection config. A seed or a discovered page link ending in `.mp4`, `.mp3` or `.wav` becomes a file candidate. Map mode skips its download. Collection uses the same robots checks, redirects, streaming, digest pins and file limits as documents. Check `maxFileBytes`, `maxBytes` and `requestTimeoutMs` before collecting large files.
+
+The response must match both the requested path and its declared MIME type. Supported prefixes are MP4 with an `mp4` brand in the first file-type box (`video/mp4`), ID3-tagged MP3 (`audio/mpeg`) and RIFF WAVE (`audio/wav`). The first 8 KiB must contain the identifying headers, including the first MP3 frame header after the tag or the WAVE format and data headers. Large metadata blocks can therefore produce a gap. Retained items expose `mediaType`. These checks identify a container or tag. They do not establish playability, duration or track identity. Use `expectedSha256` when a trusted digest is available. Player pages, HLS and DASH manifests are never treated as retained recordings.
+
 ### Read the report
 
 A command can succeed with incomplete coverage. Check `coverage` in the final JSON. COMPLETE means the configured traversal exhausted its work with no known gaps. PARTIAL means a known gap or pending work. UNKNOWN means the available evidence was insufficient, such as an ambiguous empty feed. These states say nothing about sources outside the configured traversal or links the parser could not recognize.
@@ -84,6 +95,7 @@ If a listing refuses access while an independently configured feed succeeds, the
 | `sitemap` | skip | include or only. Use declared sitemaps or fall back to `/sitemap.xml`. Explicit feeds run in either mode |
 | `maxSitemaps` / `maxSitemapDepth` | 16 / 3 | File and nesting caps |
 | `embedded` | false | Look for supported JSON data in HTML |
+| `directMedia` | false | Treat supported direct audio and video URLs as file leaves |
 | `expectedSha256` | {} | Map of requested document URLs to expected lowercase hex digests. Mismatches are rejected before publication |
 
 Only explicitly configured origins are eligible. Subdomains and separate tenants stay separate. After eight similar paths the serial scheduler alternates repetitive work with other queued paths. It preserves literal categories, years and request queries. Extractors cap raw entries at 20,000 per pass before scope filtering. Look for `ENTRY_LIMIT`, `EDGE_LIMIT` and `EXCLUDED_EDGE_LIMIT` in the report.

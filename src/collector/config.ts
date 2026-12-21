@@ -22,10 +22,13 @@ export type CollectionConfig = Partial<typeof limits> & {
 	feeds?: string[];
 	sitemap?: "skip" | "include" | "only";
 	embedded?: boolean;
+	directMedia?: boolean;
 	expectedSha256?: Record<string, string>;
 	robotsUnavailable?: "allow" | "deny";
 };
-export type Policy = Required<CollectionConfig>;
+export type Policy = Required<Omit<CollectionConfig, "directMedia">> & {
+	directMedia?: true;
+};
 export function normalize(input: string) {
 	return webUrl(input).href;
 }
@@ -40,6 +43,7 @@ export function plan(config: CollectionConfig): Policy {
 		"feeds",
 		"sitemap",
 		"embedded",
+		"directMedia",
 		"expectedSha256",
 		"robotsUnavailable",
 	]);
@@ -88,11 +92,13 @@ export function plan(config: CollectionConfig): Policy {
 	const {
 		sitemap = "skip",
 		embedded = false,
+		directMedia = false,
 		robotsUnavailable = "allow",
 	} = config;
 	if (
 		!["skip", "include", "only"].includes(sitemap) ||
 		typeof embedded !== "boolean" ||
+		typeof directMedia !== "boolean" ||
 		!["allow", "deny"].includes(robotsUnavailable)
 	)
 		throw new Error("Invalid discovery options");
@@ -126,6 +132,8 @@ export function plan(config: CollectionConfig): Policy {
 		feeds,
 		sitemap,
 		embedded,
+		// Keep existing journal policy identities unchanged when disabled.
+		...(directMedia && { directMedia }),
 		robotsUnavailable,
 	});
 }

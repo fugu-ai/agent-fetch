@@ -22,6 +22,11 @@ JS
 
 npm run lint
 npm test
+# Node reads its proxy settings at process startup.
+proxy=http://synthetic-user:synthetic-secret@proxy.invalid:8080
+NODE_USE_ENV_PROXY=1 NO_PROXY='' no_proxy='' HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" \
+  http_proxy="$proxy" https_proxy="$proxy" \
+  node --test --test-name-pattern='proxy environment|only the checked IP' test/fetch.test.js
 npm pack --ignore-scripts --offline --pack-destination "$tmp" --silent
 tar -tzf "$tmp"/*.tgz > "$tmp/actual"
 node - "$tmp/actual" <<'JS'

@@ -1,3 +1,4 @@
+import { mediaHint, matchesMedia } from "./media.js";
 import { readFileSync } from "node:fs";
 import {
 	classifyResponse,
@@ -22,7 +23,10 @@ export function seeds(p: Policy): Work[] {
 		for (const url of p.seeds)
 			work.push({
 				url,
-				kind: isDocumentUrl(url) ? "document" : "page",
+				kind:
+					isDocumentUrl(url) || (p.directMedia && mediaHint(url))
+						? "document"
+						: "page",
 				depth: 0,
 			});
 	for (const url of p.feeds) work.push({ url, kind: "feed", depth: 0 });
@@ -48,6 +52,12 @@ function expand(
 		eligible = s.edges.length - excluded;
 	for (const edge of result.edges) {
 		const ref: Reference = { ...edge, parent, decision: "queued" };
+		if (
+			p.directMedia &&
+			(ref.kind === "page" || ref.method === "html") &&
+			mediaHint(ref.url)
+		)
+			ref.kind = "document";
 		const { url, kind } = ref;
 		const u = new URL(url);
 		const doc =
@@ -210,7 +220,19 @@ export async function processWork(
 			!(work.kind === "sitemap" && prefix[0] === 0x1f && prefix[1] === 0x8b)
 		)
 			return gap("EXPECTED_LISTING");
-		if (!listing && info.kind === "document") {
+		const mediaType =
+			p.directMedia && work.kind === "document" ? mediaHint(url) : undefined;
+		if (
+			mediaType &&
+			!matchesMedia(
+				mediaType,
+				headers["content-type"] ?? "",
+				prefix,
+				stage.size,
+			)
+		)
+			return gap("MEDIA_TYPE_MISMATCH", "acquisition");
+		if (!listing && (info.kind === "document" || mediaType)) {
 			if (s.map) return gap("UNEXPECTED_DOCUMENT");
 			if (stage.size > p.maxFileBytes || !stage.size)
 				return gap("INVALID_FILE_SIZE", "acquisition");
@@ -222,6 +244,7 @@ export async function processWork(
 					finalUrl,
 					fetchedAt,
 					conflicts: info.conflicts,
+					...(mediaType && { mediaType }),
 					varies: !!headers.vary,
 					etag: headers.etag,
 					lastModified: headers["last-modified"],

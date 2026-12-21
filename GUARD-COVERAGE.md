@@ -32,8 +32,21 @@ Apply the same checks to every side request, including robots.txt, sitemaps, fee
 The transport uses a direct connection to a checked IP with `agent: false`. It deliberately ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NODE_USE_ENV_PROXY`. Enforce any mandatory routing outside the process. Reproduce the direct-dial checks with the in-memory connection fixtures after building.
 
 ```sh
-NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY='' node --test test/fetch.test.js
+proxy=http://synthetic-user:synthetic-secret@proxy.invalid:8080
+NODE_USE_ENV_PROXY=1 NO_PROXY='' no_proxy='' HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" \
+  http_proxy="$proxy" https_proxy="$proxy" node --test test/fetch.test.js
 ```
+
+The controlled proxy-environment regression checks a failed direct dial, confirms
+there is no proxy retry, and checks the public error for synthetic credentials
+and the destination address. It does not test transparent network routing or
+the deployment's firewall. Deployments that mandate a proxy must enforce their
+routing and egress restrictions outside this process and verify the effective
+route in their own environment. If direct egress cannot meet that requirement,
+do not deploy this transport there. The collector rejects unknown settings
+such as `proxy`. Future route support would require explicit opt-in and a
+separate review of destination validation, DNS resolution, redirects and
+credential handling. A failed route must never trigger an automatic switch.
 
 Untrusted documents, URLs, headers and page labels remain untrusted after collection. Avoid logging raw responses. Keep the local journal and configuration protected.
 

@@ -73,6 +73,25 @@ test("only the checked IP reaches connect, keeping Host and TLS name", async (t)
 	assert.match(request, /GET \/a\?q=1 HTTP\/1.1\r\nHost: example.test\r\n/i);
 });
 
+test("proxy environment does not reroute or retry a failed direct dial", async (t) => {
+	const proxy = "http://synthetic-user:synthetic-secret@proxy.invalid:8080";
+	const error = Object.assign(new Error(`dial failed ${proxy} ${publicIP}`), {
+		code: "ECONNREFUSED",
+	});
+	const { calls, resolver } = offline(t, [error]);
+	await assert.rejects(safeFetch(origin, { allow }), (err) => {
+		assert.equal(err.code, "DIAL_FAILED");
+		for (const value of [proxy, "synthetic-secret", publicIP]) {
+			assert.ok(!err.message.includes(value));
+			assert.ok(!JSON.stringify(err).includes(value));
+		}
+		return true;
+	});
+	assert.equal(resolver.mock.callCount(), 1);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].options.host, publicIP);
+});
+
 test("relative redirect rechecks DNS even on the same origin", async (t) => {
 	const answers = [[publicIP], ["127.0.0.1"]];
 	const { calls } = offline(t, [redirect("/new")], () => answers.shift());
