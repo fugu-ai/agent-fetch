@@ -2,7 +2,11 @@
 
 Keep the current parsers in the default acquisition path. Trial browser-style HTML parsing for gate evidence and strict event-based XML parsing behind separate adapters. Keep broad media identification in optional diagnostic tooling. A parser change can alter which requests the collector sends, which files it accepts, and whether it reports coverage gaps.
 
-## Inventory and decisions
+## Follow-up
+
+The tables below describe the original comparison on `33fe0b8`. The built-in XML reader now stops at the first invalid reference and preserves earlier complete entries. Gate classification now closes an open paragraph in button scope before a form starts. On Node 24.18.0 the updated readers matched 12/12 XML and 9/9 gate projections, with all 56 synthetic cases matching across the six surfaces. These checks cover the fixtures only.
+
+## Inventory and decisions at the time of the audit
 
 | Surface | Current implementation and boundaries | Decision |
 | --- | --- | --- |
@@ -17,11 +21,11 @@ Keep the current parsers in the default acquisition path. Trial browser-style HT
 
 The [audit harness](../scripts/parser-audit/run.mjs) uses generated archive pages, forms, feeds, compressed sitemaps, robots rules and manufactured media headers. The fixture origin uses a reserved `.invalid` name. The cases make zero requests. [Fixtures and expected results](../scripts/parser-audit/fixtures.mjs) define domain output in advance, including partial edges, expected failure gaps and policy denials. Accuracy means exact agreement with those projections. For large fixtures the projection checks edge count and gaps. The score applies to these synthetic cases. The runner reports each departure from the expected result.
 
-The [adapters](../scripts/parser-audit/adapters.mjs) redirect only the built parser imports in memory. For HTML, parse5 and htmlparser2 parse into trees and the adapter emits the token shape consumed by existing discovery, embedded JSON and gate policies. Both keep template contents inert. They parse once for base resolution and again for extraction, matching the current call pattern. Parse5 reports EOF parse errors to the adapter. For XML, saxes emits events in 4,096-character chunks and rejects DTDs through an event hook. XML DOM parses the body up front and rejects warnings, errors and trees with a doctype. Both use the existing listing grammar and collection budgets. The HTML and XML adapters replace tokenizer-level limits. With 257 attributes, the built-in readers emit malformed-input gaps and no edge. All four alternatives return a link without a gap. The comparison exercises native JSON, gzip handling, scheme checks, limits and protocol gate precedence through the production functions. The robots adapter retains the production byte cap and maps crawl delay to milliseconds. The media adapter requires the same declared MIME and normalizes the WAV MIME alias. It tests whether the generic detector matches the stricter prefix-and-length contract.
+The [adapters](../scripts/parser-audit/adapters.mjs) redirect only the built parser imports in memory. For HTML, parse5 and htmlparser2 parse into trees and the adapter emits the token shape consumed by existing discovery, embedded JSON and gate policies. Both keep template contents inert. They parse once for base resolution and again for extraction, matching the current call pattern. Parse5 reports EOF parse errors to the adapter. For XML, saxes emits events in 4,096-character chunks and rejects DTDs through an event hook. XML DOM parses the body up front and rejects warnings, errors and trees with a doctype. Both use the existing listing grammar and collection budgets. The HTML and XML adapters replace tokenizer-level limits. With more than 256 attributes, the built-in readers emit malformed-input gaps and no edge. All four alternatives return a link without a gap. The comparison exercises native JSON, gzip handling, scheme checks, limits and protocol gate precedence through the production functions. The robots adapter retains the production byte cap and maps crawl delay to milliseconds. The media adapter requires the same declared MIME and normalizes the WAV MIME alias. It tests whether the generic detector matches the stricter prefix-and-length contract.
 
 Each surface and implementation runs in its own process with a 30-second deadline. The timed inputs are warmed up, then run in five fixed-size batches. CPU uses process user and system time, wall time uses `performance.now()`, and figures report the median batch divided by its iteration count. Peak RSS covers the entire child and includes V8, fixture allocation, code loading and all measured cases. It indicates process footprint on this host. Values are rounded to avoid implying stable sub-millisecond differences. Package size is the installed file bytes for the pinned direct package and its transitive closure, counting shared dependencies once per closure.
 
-## Results
+## Results before the corrections
 
 Node 26.9.0 on macOS arm64, Apple M1 Pro. CPU and wall time are in milliseconds per input. Timing values follow the input order shown for each surface. Peak RSS is rounded MiB. These are one-host measurements.
 

@@ -42,6 +42,37 @@ const voidElements = new Set([
 	"wbr",
 ]);
 
+// HTML tree construction closes a paragraph in button scope before these starts.
+// Only unwind the visibility stack. Do not simulate general DOM construction.
+const closesParagraph = new Set(
+	(
+		"address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form " +
+		"header hgroup hr main menu nav ol p search section summary ul h1 h2 h3 h4 h5 h6 pre listing li dd dt plaintext xmp"
+	).split(" "),
+);
+const scopeBoundary = new Set([
+	"applet",
+	"button",
+	"caption",
+	"html",
+	"marquee",
+	"object",
+	"table",
+	"td",
+	"th",
+	"template",
+]);
+
+function closeParagraph(stack: Frame[]) {
+	for (let i = stack.length - 1; i >= 0; i--) {
+		if (scopeBoundary.has(stack[i].tag)) return;
+		if (stack[i].tag === "p") {
+			stack.length = i;
+			return;
+		}
+	}
+}
+
 function endpoint(value: string | undefined, url: string) {
 	if (!value?.trim()) return "";
 	try {
@@ -119,6 +150,8 @@ export function bodyGate(
 		}
 		if (token.kind !== "start") continue;
 		const { name: tag, attrs } = token;
+		if (closesParagraph.has(tag) && !(tag === "form" && stack.at(-1)?.form))
+			closeParagraph(stack);
 		const parent = stack.at(-1);
 		const ignored = Boolean(
 			parent?.ignored ||

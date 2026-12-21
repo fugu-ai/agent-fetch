@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- XML feeds and sitemaps now report malformed references and keep earlier complete entries. Escape literal ampersands as `&amp;` in XML. Gate classification recognizes forms following implicitly closed hidden paragraphs.
+
 - Verification now reports coverage alongside integrity. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. Existing `ok` and default exit behavior are unchanged.
 
 ## 0.7.0

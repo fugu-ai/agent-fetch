@@ -149,3 +149,27 @@ test("a gate retains contradictory document evidence", () => {
 		},
 	);
 });
+
+test("implicit paragraph closure restores the surrounding gate visibility", () => {
+	const login = '<form action="/login"><input type="password"></form>';
+	for (const prefix of [
+		"<p hidden>",
+		"<p inert><span>",
+		"<p aria-hidden=true><section>",
+		"<p hidden><p>",
+	]) {
+		assert.equal(classify(prefix + login).gate, "login", prefix);
+	}
+	for (const prefix of [
+		"<div hidden><p>",
+		"<p hidden><button>",
+		"<fieldset disabled><p>",
+		"<div inert><p><section>",
+	]) {
+		assert.equal(classify(prefix + login).gate, undefined, prefix);
+	}
+	assert.equal(
+		classify('<form><p hidden><input type="password"></form>').gate,
+		undefined,
+	);
+});
