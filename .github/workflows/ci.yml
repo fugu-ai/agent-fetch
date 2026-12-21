@@ -30,3 +30,10 @@ jobs:
         run: bash scripts/check.sh
       - name: Verify local TLS handshakes with ephemeral certificates
         run: npm run test:tls
+      - name: Test optional converters in isolated local containers
+        if: matrix.node == 24
+        working-directory: extras/conversion
+        run: |
+          npm ci --min-release-age=2 --ignore-scripts --no-audit
+          docker build --tag agent-fetch-conversion:local .
+          npm run test:docker
