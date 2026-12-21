@@ -198,3 +198,14 @@ test("an invalid root attribute still routes XML to its strict extractor", () =>
 		);
 	}
 });
+
+test("a non-HTML plaintext token cannot hide the rest of the page", () => {
+	const form = '<form><input type="password"></form>';
+	for (const prefix of [
+		"<svg><plaintext/></svg>",
+		"<select><plaintext></select>",
+	]) {
+		assert.equal(classify(prefix + form).gate, "login", prefix);
+	}
+	assert.equal(classify("<plaintext>" + form).gate, undefined);
+});

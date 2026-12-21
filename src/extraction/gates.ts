@@ -50,15 +50,14 @@ const voidElements = new Set([
 
 // Recover a form after an unclosed paragraph only in ordinary HTML button
 // scope. Leave inherited visibility alone across other parsing contexts.
+const otherContexts = new Set(["math", "select", "svg"]);
 const scopeBoundary = new Set([
+	...otherContexts,
 	"applet",
 	"button",
 	"caption",
 	"html",
 	"marquee",
-	"math",
-	"select",
-	"svg",
 	"object",
 	"table",
 	"td",
@@ -154,7 +153,10 @@ export function bodyGate(
 		}
 		if (token.kind !== "start") continue;
 		const { name: tag, attrs } = token;
-		if (tag === "plaintext") break;
+		if (tag === "plaintext") {
+			if (stack.some((frame) => otherContexts.has(frame.tag))) continue;
+			break;
+		}
 		if (tag === "p" || (tag === "form" && !stack.at(-1)?.form))
 			closeParagraph(stack);
 		const parent = stack.at(-1);
