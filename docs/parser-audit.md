@@ -10,14 +10,14 @@ Keep the current parsers in the default acquisition path. Trial browser-style HT
 | Embedded JSON | [`extractEmbedded`](../src/extraction/structured.ts) parses JSON-LD media fields and Next.js attachment URLs with native `JSON.parse`. It preserves field provenance and has byte, record, depth, entry and edge limits. The collector enables it via `embedded`. | **Retain** native JSON parsing and the script-boundary checks. Both HTML candidates exposed a URL from an unterminated script in the comparison. Any future adapter must distinguish source-delimited script payloads from browser recovery. |
 | Feeds and sitemaps | [`structured.ts`](../src/extraction/structured.ts) handles JSON Feed, RSS, Atom with inherited `xml:base`, XML sitemap indexes and URL sets, and gzipped sitemaps with a cap on expanded bytes. It emits pagination progress and typed gaps. The XML tokenizer rejects DTDs and bounds attributes. The reader bounds records and nesting, with a default depth of 32. | **Isolate** a strict event-based XML replacement trial. Retain the current JSON parser and listing policies. The local XML tokenizer accepts undeclared entities and can emit a spurious URL. Both measured strict alternatives change partial-result behavior. |
 | Robots | [`robots.ts`](../src/extraction/robots.ts) evaluates groups, normalized paths, wildcards, precedence, sitemaps and crawl delay. Its 4 MiB, 50,000-directive and 8,192-character rule limits deny requests when exceeded. [`network.ts`](../src/collector/network.ts) owns lookup scope, cache, HTTP status and unavailable-policy decisions. | **Retain** the local evaluator. The candidate passes the normal vectors and differs on the overlong directive. Use it and Google's implemented matcher as differential references, with tests that distinguish RFC rules from local limits and crawl delay. [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html) · [Google's robots.txt parser](https://github.com/google/robotstxt) |
-| Access gates | [`classify.ts`](../src/extraction/classify.ts) combines protocol evidence, format conflicts and an 8 KiB body prefix. [`gates.ts`](../src/extraction/gates.ts) derives gate types from form controls and dialog context. A gate stops traversal or acquisition in [`discover.ts`](../src/collector/discover.ts). | **Isolate** a browser-style tokenizer trial for gate evidence. Both HTML candidates resolve the malformed hidden-paragraph fixture in line with HTML tree construction. Keep protocol precedence, conflict reporting and gate policy in the collector. [HTML parsing rules](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody) |
+| Access gates | [`classify.ts`](../src/extraction/classify.ts) combines protocol evidence, format conflicts and an 8 KiB body prefix. [`gates.ts`](../src/extraction/gates.ts) derives gate types from form controls and dialog context. A gate stops traversal or acquisition in [`discover.ts`](../src/collector/discover.ts). | **Isolate** a tree-aware HTML parsing trial for gate evidence. Both HTML candidates resolve the malformed hidden-paragraph fixture in line with HTML tree construction. Keep protocol precedence, conflict reporting and gate policy in the collector. [HTML parsing rules](https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody) |
 | Document and direct media classification | [`classify.ts`](../src/extraction/classify.ts) reconciles declared MIME, filename/extension hints and bounded signatures for supported documents. [`media.ts`](../src/collector/media.ts) identifies MP3, WAV and MP4 candidates by path and requires MIME plus prefix structure. WAV and MP4 checks use the staged length. The direct-media collector path is opt-in. | **Retain** the document policy and direct-media checks. **Isolate** generic magic-number identification in diagnostics if format breadth becomes necessary. Its MIME match accepts inputs that fail the present media admission contract. Prefix checks provide type evidence. Playback or completeness needs container and stream validation. [WHATWG audio and video signatures](https://mimesniff.spec.whatwg.org/#matching-an-audio-or-video-type-pattern) |
 
 ## Comparison method
 
 The [audit harness](../scripts/parser-audit/run.mjs) uses generated archive pages, forms, feeds, compressed sitemaps, robots rules and manufactured media headers. The fixture origin uses a reserved `.invalid` name. The cases make zero requests. [Fixtures and expected results](../scripts/parser-audit/fixtures.mjs) define domain output in advance, including partial edges, expected failure gaps and policy denials. Accuracy means exact agreement with those projections. For large fixtures the projection checks edge count and gaps. The score applies to these synthetic cases. The runner reports each departure from the expected result.
 
-The [adapters](../scripts/parser-audit/adapters.mjs) redirect only the built parser imports in memory. For HTML, parse5 and htmlparser2 parse into trees and the adapter emits the token shape consumed by existing discovery, embedded JSON and gate policies. Both keep template contents inert. They parse once for base resolution and again for extraction, matching the current call pattern. Parse5 reports EOF parse errors to the adapter. For XML, saxes emits events in 4,096-character chunks and rejects DTDs through an event hook. XML DOM parses the body up front and rejects warnings, errors and trees with a doctype. Both use the existing listing grammar and budgets. The comparison exercises native JSON, gzip handling, scheme checks, limits and protocol gate precedence through the production functions. The robots adapter retains the production byte cap and maps crawl delay to milliseconds. The media adapter requires the same declared MIME and normalizes the WAV MIME alias. It tests whether the generic detector matches the stricter prefix-and-length contract.
+The [adapters](../scripts/parser-audit/adapters.mjs) redirect only the built parser imports in memory. For HTML, parse5 and htmlparser2 parse into trees and the adapter emits the token shape consumed by existing discovery, embedded JSON and gate policies. Both keep template contents inert. They parse once for base resolution and again for extraction, matching the current call pattern. Parse5 reports EOF parse errors to the adapter. For XML, saxes emits events in 4,096-character chunks and rejects DTDs through an event hook. XML DOM parses the body up front and rejects warnings, errors and trees with a doctype. Both use the existing listing grammar and collection budgets. The HTML and XML adapters replace tokenizer-level limits. With 257 attributes, the built-in readers emit malformed-input gaps and no edge. All four alternatives return a link without a gap. The comparison exercises native JSON, gzip handling, scheme checks, limits and protocol gate precedence through the production functions. The robots adapter retains the production byte cap and maps crawl delay to milliseconds. The media adapter requires the same declared MIME and normalizes the WAV MIME alias. It tests whether the generic detector matches the stricter prefix-and-length contract.
 
 Each surface and implementation runs in its own process with a 30-second deadline. The timed inputs are warmed up, then run in five fixed-size batches. CPU uses process user and system time, wall time uses `performance.now()`, and figures report the median batch divided by its iteration count. Peak RSS covers the entire child and includes V8, fixture allocation, code loading and all measured cases. It indicates process footprint on this host. Values are rounded to avoid implying stable sub-millisecond differences. Package size is the installed file bytes for the pinned direct package and its transitive closure, counting shared dependencies once per closure.
 
@@ -27,22 +27,22 @@ Node 26.9.0 on macOS arm64, Apple M1 Pro. CPU and wall time are in milliseconds 
 
 | Surface and representative inputs | Implementation | Exact cases | CPU ms | Wall ms | Peak RSS MiB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| HTML, 103,395 B archive, full / five edges | Current | 9/9 | 9.74 / 2.35 | 9.48 / 2.34 | 185 |
-| | parse5 | 9/9 | 24.33 / 17.43 | 22.33 / 14.89 | 198 |
-| | htmlparser2 | 8/9 | 17.25 / 9.09 | 16.56 / 8.58 | 185 |
-| Embedded, 61,452 B catalog | Current | 6/6 | 2.26 | 2.88 | 100 |
-| | parse5 | 5/6 | 5.01 | 6.17 | 93 |
-| | htmlparser2 | 5/6 | 2.73 | 3.85 | 99 |
-| Gate, 5,094 B page / 8,192 B truncated prefix | Current | 8/9 | 0.152 / 0.018 | 0.261 / 0.025 | 87 |
-| | parse5 | 9/9 | 0.326 / 0.238 | 0.352 / 0.451 | 106 |
-| | htmlparser2 | 9/9 | 0.180 / 0.049 | 0.199 / 0.051 | 96 |
-| XML, 82,170 B feed, full / five edges | Current | 10/11 | 6.48 / 0.020 | 8.32 / 0.020 | 101 |
-| | saxes | 10/11 | 5.95 / 0.091 | 7.99 / 0.118 | 108 |
-| | @xmldom/xmldom | 10/11 | 15.02 / 9.27 | 15.00 / 9.41 | 151 |
-| Robots, 51,404 B plus two decisions | Current | 8/8 | 1.17 | 1.28 | 102 |
-| | robots-parser | 7/8 | 1.39 | 1.46 | 107 |
-| Media, WAV / MP3 / MP4 | Current | 14/14 | 0.002 / 0.001 / 0.002 | 0.002 / 0.001 / 0.001 | 65 |
-| | file-type | 10/14 | 0.022 / 0.023 / 0.010 | 0.008 / 0.015 / 0.008 | 81 |
+| HTML, 103,395 B archive, full / five edges | Current | 10/10 | 10.9259 / 2.7664 | 14.3267 / 3.5363 | 174 |
+| | parse5 | 9/10 | 24.8944 / 16.8576 | 27.3093 / 17.147 | 154 |
+| | htmlparser2 | 8/10 | 16.1495 / 8.974 | 14.5626 / 8.8262 | 206 |
+| Embedded, 61,452 B catalog | Current | 6/6 | 1.8971 | 1.8986 | 103 |
+| | parse5 | 5/6 | 5.7406 | 11.542 | 98 |
+| | htmlparser2 | 5/6 | 2.815 | 4.4781 | 101 |
+| Gate, 5,094 B page / 8,192 B truncated prefix | Current | 8/9 | 0.1413 / 0.0106 | 0.202 / 0.0154 | 87 |
+| | parse5 | 9/9 | 0.3997 / 0.2144 | 0.5039 / 0.3175 | 105 |
+| | htmlparser2 | 9/9 | 0.1806 / 0.0456 | 0.206 / 0.0477 | 96 |
+| XML, 82,170 B feed, full / five edges | Current | 11/12 | 5.7058 / 0.0235 | 6.2816 / 0.0242 | 119 |
+| | saxes | 10/12 | 5.8565 / 0.1054 | 8.4818 / 0.1607 | 110 |
+| | @xmldom/xmldom | 10/12 | 14.1954 / 9.0665 | 14.7237 / 9.3496 | 155 |
+| Robots, 51,404 B plus two decisions | Current | 8/8 | 1.0999 | 1.0834 | 104 |
+| | robots-parser | 7/8 | 1.316 | 1.327 | 89 |
+| Media, WAV / MP3 / MP4 | Current | 11/11 | 0.002 / 0.0011 / 0.0015 | 0.0016 / 0.0006 / 0.0006 | 67 |
+| | file-type | 7/11 | 0.0192 / 0.0229 / 0.0131 | 0.0073 / 0.0136 / 0.0087 | 81 |
 
 | Candidate version | License | Packages including transitives | Installed KiB |
 | --- | --- | ---: | ---: |

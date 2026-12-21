@@ -70,8 +70,14 @@ const media = (
 	total = input.length,
 ) => small(id, input, expected, { type, header, total });
 
+const attributes = Array.from({ length: 257 }, (_, i) => `a${i}="x"`).join(" ");
 export const fixtures = {
 	html: [
+		small(
+			"attribute limit",
+			`<a ${attributes} href="/a">A</a>`,
+			edges([], ["MALFORMED_HTML"]),
+		),
 		small(
 			"archive context",
 			'<base href="/archive/"><h2>Annual reports</h2><table><tr><td>2025</td><td><a download href="2025.pdf?a=1&amp;b=2">Annual&nbsp;report</a></td></tr></table>',
@@ -168,6 +174,11 @@ export const fixtures = {
 		),
 	],
 	xml: [
+		small(
+			"attribute limit",
+			`<rss><channel><item><link ${attributes}>/a</link></item></channel></rss>`,
+			edges([], ["MALFORMED_FEED"]),
+		),
 		small(
 			"RSS CDATA and enclosures",
 			'<rss><channel><item><link><![CDATA[/a.pdf?c=x&d=y]]></link><enclosure url="/b.pdf" /></item></channel></rss>',
@@ -322,7 +333,7 @@ export const fixtures = {
 		},
 	],
 	media: [
-		media("PCM WAV", wav, "audio/wav", true),
+		{ ...media("PCM WAV", wav, "audio/wav", true), bench: true },
 		media(
 			"WAV prefix with total",
 			wav.subarray(0, 44),
@@ -334,10 +345,13 @@ export const fixtures = {
 		media("truncated WAV", wav.subarray(0, 12), "audio/wav", false),
 		media("wrong RIFF length", lengthMismatch, "audio/wav", false),
 		media("content type mismatch", wav, "audio/wav", false, "text/html"),
-		media("tagged layer III", mp3, "audio/mpeg", true),
+		{ ...media("tagged layer III", mp3, "audio/mpeg", true), bench: true },
 		media("ID3 with no frame", mp3.subarray(0, 10), "audio/mpeg", false),
 		media("layer III without ID3", mp3.subarray(10), "audio/mpeg", false),
-		media("MP4 brand and following box", mp4, "video/mp4", true),
+		{
+			...media("MP4 brand and following box", mp4, "video/mp4", true),
+			bench: true,
+		},
 		media("ftyp-only MP4", mp4.subarray(0, 24), "video/mp4", false),
 		media(
 			"tiny incomplete prefix",
@@ -345,13 +359,5 @@ export const fixtures = {
 			"video/mp4",
 			false,
 		),
-		...[
-			[wav, "audio/wav"],
-			[mp3, "audio/mpeg"],
-			[mp4, "video/mp4"],
-		].map(([bytes, type]) => ({
-			...media(`representative ${type}`, bytes, type, true),
-			bench: true,
-		})),
 	],
 };
