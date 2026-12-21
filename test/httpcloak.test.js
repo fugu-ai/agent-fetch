@@ -324,3 +324,26 @@ test("cancelling an outstanding proxy request releases admission without retry",
 	assert.equal(get.mock.callCount(), 1);
 	assert.equal(released, 1);
 });
+
+test("a header rejection closes a streaming 502 before the first body read", async (t) => {
+	mockLookup(t);
+	const source = new Readable({ read() {} });
+	source.statusCode = 502;
+	source.headers = { "content-length": "4096" };
+	source.push(Buffer.alloc(2048, 65));
+	t.after(() => source.destroy());
+	t.mock.method(http, "get", (_options, callback) => {
+		queueMicrotask(() => callback(source));
+		return source;
+	});
+	await assert.rejects(
+		safeFetch(origin, {
+			allow: allowOrigins([origin]),
+			transport: httpcloakTransport(),
+			maxBytes: 1,
+		}),
+		{ code: "TOO_LARGE" },
+	);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(source.closed, true);
+});

@@ -144,6 +144,8 @@ function replay(prefix: Buffer, source: TransportResponse): TransportResponse {
 		})(),
 		{ objectMode: false },
 	) as TransportResponse;
+	// Header checks can destroy the wrapper before the generator ever starts.
+	out.once("close", () => source.destroy());
 	out.statusCode = source.statusCode;
 	out.headers = source.headers;
 	out.complete = false;
