@@ -32,6 +32,7 @@ function retryAt(meta: ResponseInfo) {
 // The collector dispatches serially. Each admission reserves a single hop, including redirects and robots.
 export class Network {
 	private robots = new Map<string, { rules: Rules; expires: number }>();
+	private loadingRules = new Map<string, Promise<Rules>>();
 	constructor(
 		private state: State,
 		private record: RecordEvent,
@@ -44,6 +45,7 @@ export class Network {
 		error?: string,
 		nextAt?: number,
 		redirectDecision?: "refused",
+		cooldownOrigin?: string,
 	) {
 		const hop = this.state.active;
 		if (hop)
@@ -55,6 +57,7 @@ export class Network {
 				error,
 				nextAt,
 				redirectDecision,
+				cooldownOrigin,
 			});
 	}
 	private async reserve(
@@ -88,9 +91,10 @@ export class Network {
 		cap: number,
 		signal: AbortSignal,
 		execute: (options: FetchOptions) => Promise<T>,
+		robotsOrigin?: string,
 	) {
 		const p = this.state.policy;
-		const isRules = purpose === "robots";
+		const isRules = robotsOrigin !== undefined;
 		const timeoutMs = Math.min(this.remaining(), p.requestTimeoutMs);
 		if (timeoutMs <= 0) throw new Stop("TIME_BUDGET");
 		let admissionError: unknown;
@@ -176,7 +180,15 @@ export class Network {
 					}
 				},
 			});
-			this.settle(meta.wireBytes, meta.status, undefined, cooldown);
+			this.settle(
+				meta.wireBytes,
+				meta.status,
+				undefined,
+				cooldown,
+				undefined,
+				meta.status === 429 ? robotsOrigin : undefined,
+			);
+			if (isRules && meta.status === 429) throw new Deferred();
 			return meta;
 		} catch (err) {
 			const error = admissionError ?? err;
@@ -189,11 +201,14 @@ export class Network {
 					err instanceof FetchError ? err.code : "FAILED",
 					cooldown,
 					redirectStatus ? "refused" : undefined,
+					status === 429 ? robotsOrigin : undefined,
 				);
+			if (isRules && status === 429 && !signal.aborted) throw new Deferred();
 			throw error;
 		}
 	}
 	async rules(origin: string, signal = this.signal): Promise<Rules> {
+		signal.throwIfAborted();
 		const cached = this.robots.get(origin);
 		if (cached && cached.expires > Date.now()) return cached.rules;
 		const saved = this.state.robots.get(origin);
@@ -202,11 +217,31 @@ export class Network {
 			this.robots.set(origin, { rules, expires: saved.expires });
 			return rules;
 		}
+
+		const inflight = this.loadingRules.get(origin);
+		if (inflight) {
+			const rules = await inflight;
+			signal.throwIfAborted();
+			return rules;
+		}
+		const load = this.loadRules(origin, signal);
+		this.loadingRules.set(origin, load);
+		try {
+			return await load;
+		} finally {
+			this.loadingRules.delete(origin);
+		}
+	}
+	private async loadRules(origin: string, signal: AbortSignal) {
 		const url = `${origin}/robots.txt`;
-		const res = await this.transfer("robots", 1024 * 1024, signal, (options) =>
-			safeFetch(url, options),
+		const res = await this.transfer(
+			"robots",
+			1024 * 1024,
+			signal,
+			(options) => safeFetch(url, options),
+			origin,
 		);
-		const missing = res.status >= 400 && res.status < 500 && res.status !== 429;
+		const missing = res.status >= 400 && res.status < 500;
 		if (
 			missing
 				? this.state.policy.robotsUnavailable === "deny"

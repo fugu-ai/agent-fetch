@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Edge } from "../extraction/index.js";
+import type { AccessGate, Edge } from "../extraction/index.js";
 import type { Policy } from "./config.js";
 
 export type Coverage = "PARTIAL" | "UNKNOWN" | "COMPLETE";
@@ -12,6 +12,8 @@ export type Work = {
 export type Gap = {
 	url: string;
 	reason: string;
+	gate?: AccessGate;
+	conflicts?: string[];
 	stage?: "discovery" | "acquisition";
 };
 export type Reference = Edge & {
@@ -25,6 +27,7 @@ export type Artifact = {
 	hash: string;
 	bytes: number;
 	fetchedAt: string;
+	varies?: boolean;
 	etag?: string;
 	lastModified?: string;
 	validated?: boolean;
@@ -58,6 +61,7 @@ export type Event =
 			status?: number;
 			error?: string;
 			redirectDecision?: "refused";
+			cooldownOrigin?: string;
 			nextAt?: number;
 	  }
 	| ({ type: "discover"; url: string; gaps: Gap[] } & Expansion)
@@ -95,6 +99,7 @@ export class State {
 	bytes = 0;
 	elapsed = 0;
 	sitemaps = 0;
+	excludedEdges = 0;
 	active?: Extract<Event, { type: "request" }>;
 	stopped?: string;
 	policy!: Policy;
@@ -135,11 +140,12 @@ export class State {
 				throw new Error("Invalid transfer settlement");
 			this.bytes += e.bytes;
 			if (e.nextAt !== undefined) {
-				const origin = new URL(e.url).origin;
-				this.nextAt.set(
-					origin,
-					Math.max(this.nextAt.get(origin) ?? 0, e.nextAt),
-				);
+				for (const origin of [new URL(e.url).origin, e.cooldownOrigin])
+					if (origin)
+						this.nextAt.set(
+							origin,
+							Math.max(this.nextAt.get(origin) ?? 0, e.nextAt),
+						);
 			}
 			this.active = undefined;
 		}
@@ -200,7 +206,13 @@ export class State {
 				this.items.push(e.item);
 			}
 			if (e.type === "gap")
-				this.gaps.push({ url: e.url, reason: e.reason, stage: e.stage });
+				this.gaps.push({
+					url: e.url,
+					reason: e.reason,
+					stage: e.stage,
+					gate: e.gate,
+					conflicts: e.conflicts,
+				});
 			if (e.type === "discover") {
 				this.children.set(
 					e.url,
@@ -211,7 +223,10 @@ export class State {
 						)
 						.map((edge) => edge.url),
 				);
-				for (const edge of e.edges) this.edges.push(edge);
+				for (const edge of e.edges) {
+					this.edges.push(edge);
+					if (edge.decision === "outside") this.excludedEdges++;
+				}
 				for (const gap of e.gaps) this.gaps.push(gap);
 			}
 		}
@@ -274,8 +289,11 @@ export function publicScope(policy: Policy) {
 }
 
 function coverageReport(s: State) {
-	const problems = new Map<string, Map<string, Required<Gap>>>();
-	function add({ url, reason, stage }: Gap) {
+	const problems = new Map<
+		string,
+		Map<string, Gap & { stage: NonNullable<Gap["stage"]> }>
+	>();
+	function add({ url, reason, stage, gate, conflicts }: Gap) {
 		let reasons = problems.get(url);
 		if (!reasons) {
 			reasons = new Map();
@@ -287,6 +305,8 @@ function coverageReport(s: State) {
 		reasons.set(`${phase}/${reason}`, {
 			url: publicUrl(url),
 			stage: phase,
+			...(gate && { gate }),
+			...(conflicts && { conflicts }),
 			reason,
 		});
 	}

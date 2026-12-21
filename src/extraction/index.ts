@@ -1,3 +1,4 @@
+export type { AccessGate } from "./gates.js";
 export {
 	classifyResponse,
 	isDocumentUrl,

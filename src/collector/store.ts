@@ -46,6 +46,14 @@ function directory(path: string) {
 	mkdirSync(path, { recursive: true, mode: 0o700 });
 	return path;
 }
+function entries(path: string) {
+	try {
+		return readdirSync(path, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
 export function blobPath(store: string, hash: string) {
 	if (!validHash(hash)) throw new Error("Invalid digest");
 	return join(store, "blobs", "sha256", hash.slice(0, 2), hash);
@@ -137,6 +145,7 @@ export class Journal {
 	private db: DatabaseSync;
 	private lock?: DatabaseSync;
 	private readonly key?: Buffer;
+	readonly startupReconciliation?: ReturnType<Journal["reconciliation"]>;
 	constructor(
 		readonly job: Job,
 		write = false,
@@ -193,9 +202,11 @@ export class Journal {
 			}
 			if (!write) return;
 			db.exec("PRAGMA synchronous=FULL");
+			this.updateBlobIndex();
 			const staging = directory(join(store, "staging"));
-			for (const name of readdirSync(staging))
-				if (/^[0-9a-f-]{36}\.part$/.test(name)) rmSync(join(staging, name));
+			this.startupReconciliation = this.reconciliation();
+			for (const name of this.startupReconciliation.stagingFiles)
+				rmSync(join(staging, name), { force: true });
 		} catch (e) {
 			this.close();
 			throw e;
@@ -205,24 +216,123 @@ export class Journal {
 		this.lock?.close();
 		this.db.close();
 	}
+	private decode(run: string, record: unknown): RecordEntry {
+		if (!this.key) {
+			if (typeof record !== "string")
+				throw new Error("Invalid legacy checkpoint record");
+			return JSON.parse(record) as RecordEntry;
+		}
+		let json: string;
+		try {
+			json = openCheckpoint(this.key, run, record);
+		} catch {
+			throw new Error("Checkpoint record authentication failed");
+		}
+		return JSON.parse(json) as RecordEntry;
+	}
 	private *records(run: string) {
 		for (const row of this.db
 			.prepare("SELECT record FROM events WHERE run=? ORDER BY id")
-			.iterate(run)) {
-			if (!this.key) {
-				if (typeof row.record !== "string")
-					throw new Error("Invalid legacy checkpoint record");
-				yield JSON.parse(row.record) as RecordEntry;
-				continue;
-			}
-			let json: string;
-			try {
-				json = openCheckpoint(this.key, run, row.record);
-			} catch {
-				throw new Error("Checkpoint record authentication failed");
-			}
-			yield JSON.parse(json) as RecordEntry;
+			.iterate(run))
+			yield this.decode(run, row.record);
+	}
+	private *artifactHashes(after: bigint) {
+		for (const row of this.db
+			.prepare("SELECT run,record FROM events WHERE id>? ORDER BY id")
+			.iterate(after)) {
+			const { event } = this.decode(String(row.run), row.record);
+			if (event.type === "acquired") yield event.item.hash;
 		}
+	}
+	private transaction(action: () => void) {
+		this.db.exec("BEGIN IMMEDIATE");
+		try {
+			action();
+			this.db.exec("COMMIT");
+		} catch (error) {
+			try {
+				this.db.exec("ROLLBACK");
+			} catch {
+				// SQLite can roll back a failed write before returning its error.
+			}
+			throw error;
+		}
+	}
+	private indexedThrough(): bigint | undefined {
+		const db = this.db;
+		if (
+			!db
+				.prepare(
+					"SELECT name FROM sqlite_schema WHERE type='table' AND name='blob_index_v1'",
+				)
+				.get()
+		)
+			return;
+		const query = db.prepare("SELECT event_id FROM blob_index_v1");
+		query.setReadBigInts(true);
+		const row = query.get();
+		if (typeof row?.event_id !== "bigint")
+			throw new Error("Invalid blob index");
+		return row.event_id;
+	}
+	private updateBlobIndex() {
+		const db = this.db;
+		const through = this.indexedThrough();
+		const tail = db.prepare("SELECT coalesce(max(id),0) AS id FROM events");
+		tail.setReadBigInts(true);
+		const end = tail.get()?.id;
+		if (typeof end !== "bigint") throw new Error("Invalid event index");
+		if (through === end) return;
+		this.transaction(() => {
+			if (through === undefined)
+				db.exec(
+					"CREATE TABLE blob_hashes_v1 (hash TEXT PRIMARY KEY) WITHOUT ROWID; " +
+						"CREATE TABLE blob_index_v1 (event_id INTEGER NOT NULL); " +
+						"INSERT INTO blob_index_v1 VALUES(0)",
+				);
+			const add = db.prepare("INSERT OR IGNORE INTO blob_hashes_v1 VALUES(?)");
+			for (const hash of this.artifactHashes(through ?? 0n)) add.run(hash);
+			db.prepare("UPDATE blob_index_v1 SET event_id=?").run(end);
+		});
+	}
+	reconciliation() {
+		const store = this.job.store;
+		const stagingFiles = entries(join(store, "staging"))
+			.filter(
+				(entry) =>
+					entry.isFile() &&
+					/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.part$/.test(
+						entry.name,
+					),
+			)
+			.map((entry) => entry.name)
+			.sort();
+		const unreferencedBlobs: string[] = [];
+		const root = join(store, "blobs", "sha256");
+		const shards = entries(root).filter(
+			(entry) => entry.isDirectory() && /^[0-9a-f]{2}$/.test(entry.name),
+		);
+		if (!shards.length) return { unreferencedBlobs, stagingFiles };
+		const through = this.indexedThrough();
+		// A legacy reader cannot build the index. An older writer can leave a suffix.
+		const recent = new Set(this.artifactHashes(through ?? 0n));
+		const referenced =
+			through === undefined
+				? undefined
+				: this.db.prepare("SELECT 1 FROM blob_hashes_v1 WHERE hash=?");
+		for (const shard of shards)
+			for (const entry of entries(join(root, shard.name))) {
+				const hash = entry.name;
+				if (
+					entry.isFile() &&
+					validHash(hash) &&
+					hash.startsWith(shard.name) &&
+					!recent.has(hash) &&
+					!referenced?.get(hash)
+				)
+					unreferencedBlobs.push(hash);
+			}
+		return { unreferencedBlobs: unreferencedBlobs.sort(), stagingFiles };
 	}
 	load(run = this.job.run, optional = false) {
 		const state = new State(!this.key);
@@ -238,9 +348,13 @@ export class Journal {
 			.get(first, second);
 		return row?.earlier === 1;
 	}
-	runs() {
+	runs(order: "started" | "updated" = "started") {
 		return this.db
-			.prepare("SELECT run FROM events GROUP BY run ORDER BY min(id)")
+			.prepare(
+				order === "updated"
+					? "SELECT run FROM events GROUP BY run ORDER BY max(id)"
+					: "SELECT run FROM events GROUP BY run ORDER BY min(id)",
+			)
 			.all()
 			.map((r) => String(r.run));
 	}
@@ -250,9 +364,18 @@ export class Journal {
 		const e = entry.event;
 		if (e.type === "acquired" && !intact(this.job.store, e.item))
 			throw new Error("Cannot commit an artifact without an intact blob");
-		this.db
-			.prepare("INSERT INTO events(run,record) VALUES(?,?)")
-			.run(run, sealCheckpoint(this.key, run, JSON.stringify(entry)));
+		const db = this.db;
+		const encoded = sealCheckpoint(this.key, run, JSON.stringify(entry));
+		this.transaction(() => {
+			const insert = db.prepare("INSERT INTO events(run,record) VALUES(?,?)");
+			insert.setReadBigInts(true);
+			const { lastInsertRowid } = insert.run(run, encoded);
+			if (e.type === "acquired")
+				db.prepare("INSERT OR IGNORE INTO blob_hashes_v1 VALUES(?)").run(
+					e.item.hash,
+				);
+			db.prepare("UPDATE blob_index_v1 SET event_id=?").run(lastInsertRowid);
+		});
 	}
 	export() {
 		const folder = directory(join(this.job.store, "runs", this.job.run));

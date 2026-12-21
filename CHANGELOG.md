@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- Explain missing items, distinguish link metadata changes from changed originals and show transfer totals and comparable scan history.
+- Retry unmatched 304s once within budget. Refresh older records and responses with Vary unconditionally.
+- Resume after robots rate limits, rotate repetitive paths and separate eligible link budgets from out-of-scope evidence. Reports can now contain up to twice maxEdges in references.
+- Preserve classification conflicts and typed access restrictions in coverage evidence. The new gate field can affect callers constructing Classification objects.
+- Inventory unreferenced blobs without deleting them. Back up the complete 0.4 store before upgrading. The first writer indexes existing records in place. Version 0.3 stores remain read-only.
+
 ## 0.4.0
 
 - Record per-hop admission, redirect outcomes and pruning reasons. Check the original before committing its reference. Report discovery and acquisition coverage per source with the scope and evidence for each gap.
