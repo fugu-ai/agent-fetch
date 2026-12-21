@@ -27,6 +27,8 @@ const config = {
 	maxFileBytes: 2_000_000,
 };
 const table = `${site}/table.csv`;
+const interruptedPath = "/2020/report.pdf";
+const interruptedUrl = `${files}${interruptedPath}`;
 const supplement = `${files}/supplement.pdf`;
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 const jsonLines = (text) =>
@@ -87,10 +89,12 @@ function install(t) {
 		if (result.error) throw result.error;
 		const requests = jsonLines(readFileSync(log, "utf8"));
 		const info = `${args.join(" ")}\n${result.stderr}\n${result.stdout}`;
-		if (["interrupt", "published", "cursor"].includes(phase)) {
+		if (
+			["reserved", "interrupt", "published", "cursor", "referenced"].includes(
+				phase,
+			)
+		) {
 			assert.equal(result.signal, "SIGKILL", info);
-			if (phase === "interrupt")
-				assert.equal(requests.at(-1)?.path, "/2020/report.pdf");
 			return { requests };
 		}
 		assert.equal(result.status, status, info);
@@ -557,85 +561,6 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 		},
 	);
 
-	function assertRestartIsIdle(job, report) {
-		const repeated = execute(["resume", "--config", "config.json", ...job]);
-		assert.deepEqual(repeated.requests, []);
-		assert.deepEqual(repeated.report, report);
-	}
-	for (const phase of ["published", "cursor"]) {
-		await t.test(`recovery is idempotent at the ${phase} boundary`, () => {
-			const recovery = join(cwd, phase);
-			const job = args(phase, recovery);
-			const before = execute(collect(phase, recovery), { phase });
-			const { report } = execute(["inspect", ...job]);
-			assert.equal(report.items.length, 0);
-			assert.equal(report.coverage, "PARTIAL");
-			assert.ok(report.pending > 0);
-			writeFileSync(
-				join(cwd, "changed.json"),
-				JSON.stringify({ ...config, maxRequests: config.maxRequests + 1 }),
-			);
-			const refused = execute(["resume", "--config", "changed.json", ...job], {
-				status: 1,
-			});
-			assert.deepEqual(refused.requests, []);
-			assert.deepEqual(execute(["inspect", ...job]).report, report);
-			if (phase === "cursor") {
-				assert.equal(before.requests.at(-1).path, "/feed");
-				assert.ok(!report.edges.some((e) => e.method === "pagination"));
-			}
-			const after = execute(["resume", "--config", "config.json", ...job]);
-			assertArchive(after.report, recovery);
-			assert.equal(
-				after.report.requests,
-				before.requests.length + after.requests.length,
-			);
-			assertRestartIsIdle(job, after.report);
-			assert.deepEqual(readdirSync(join(recovery, "staging")), []);
-		});
-	}
-
-	await t.test(
-		"a fresh process can finish a half-written transfer without publishing partial bytes",
-		() => {
-			const recovery = join(cwd, "recovery");
-			const job = args("crash", recovery);
-			const { requests: before } = execute(collect("crash", recovery), {
-				phase: "interrupt",
-			});
-			const staging = join(recovery, "staging");
-			const parts = readdirSync(staging);
-			assert.equal(parts.length, 1);
-			assert.equal(readFileSync(join(staging, parts[0]), "utf8"), "%PDF-1.4");
-			const blobs = readdirSync(join(recovery, "blobs", "sha256"), {
-				recursive: true,
-			}).filter((name) => name.length > 2);
-			const valid = new Set([...expected.values()].map(hash));
-			for (const name of blobs) {
-				const bytes = readFileSync(join(recovery, "blobs", "sha256", name));
-				assert.ok(valid.has(hash(bytes)), name);
-				assert.ok(name.endsWith(hash(bytes)), name);
-			}
-			const { report, requests: after } = execute([
-				"resume",
-				"--config",
-				"config.json",
-				...job,
-			]);
-			assertArchive(report, recovery);
-			assertRestartIsIdle(job, report);
-			assert.deepEqual(readdirSync(staging), []);
-			assert.equal(report.requests, before.length + after.length);
-			assert.ok(after.some((r) => r.path === "/2020/report.pdf"));
-			for (const r of before
-				.slice(0, -1)
-				.filter((r) => r.path.endsWith(".pdf") || r.path.endsWith(".csv"))) {
-				assert.ok(!after.some((a) => a.path === r.path), `replayed ${r.path}`);
-			}
-			assert.equal(execute(["verify", ...job]).report.ok, true);
-		},
-	);
-
 	await t.test("case variants never replace an existing manifest", () => {
 		const original = join(store, "runs", "first", "manifest.jsonl");
 		for (const cmd of ["resume", "collect"]) {
@@ -647,26 +572,6 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			assert.equal(readFileSync(original, "utf8"), manifest);
 		}
 	});
-
-	await t.test(
-		"resume refuses damaged committed data before requesting more work",
-		() => {
-			const broken = join(cwd, "broken");
-			const job = args("damaged", broken);
-			const { report } = execute(collect("damaged", broken), {
-				phase: "cancel",
-				status: 130,
-			});
-			assert.equal(report.coverage, "PARTIAL");
-			assert.ok(report.items.length > 0);
-			writeFileSync(blobPath(broken, report.items[0].hash), "tampered");
-			const failed = execute(["resume", "--config", "config.json", ...job], {
-				status: 1,
-			});
-			assert.deepEqual(failed.requests, []);
-			assert.equal(execute(["inspect", ...job]).report.coverage, "PARTIAL");
-		},
-	);
 
 	await t.test("corruption is visible to verify and its caller", () => {
 		const digest = hash(expected.get(table));
@@ -840,4 +745,297 @@ test("installed MCP matches the CLI on a synthetic archive", {
 	assert.equal(verified.gapCount, 0);
 	assert.equal(verified.failed, 0);
 	assert.equal("reconciliation" in verified, false);
+});
+
+test("installed CLI recovery across durable boundaries", async (t) => {
+	const { cwd, execute } = install(t);
+	writeFileSync(join(cwd, "config.json"), JSON.stringify(config));
+
+	function job(run, configFile = "config.json") {
+		const store = join(cwd, run);
+		const ref = ["--store", store, "--run", run];
+		const flags = ["--config", configFile, ...ref];
+		return {
+			store,
+			ref,
+			flags,
+			collect: ["collect", ...flags],
+			resume: ["resume", ...flags],
+			manifest: join(store, "runs", run, "manifest.jsonl"),
+		};
+	}
+
+	function assertLedger(job, report, wire, interrupted = []) {
+		const entries = jsonLines(readFileSync(job.manifest, "utf8"));
+		const requests = entries.filter((entry) => entry.type === "request");
+		const responses = entries.filter((entry) => entry.type === "response");
+		assert.equal(report.reservedBytes, 0);
+		assert.equal(report.requests, requests.length);
+		assert.deepEqual(
+			requests.map((entry) => entry.url),
+			responses.map((entry) => entry.url),
+		);
+		assert.deepEqual(
+			responses
+				.filter((entry) => entry.error === "INTERRUPTED")
+				.map(({ url, bytes }) => ({ url, bytes })),
+			interrupted,
+		);
+		assert.deepEqual(
+			responses
+				.filter((entry) => entry.error !== "INTERRUPTED")
+				.map(({ url, bytes, status }) => ({ url, bytes, status })),
+			wire.map(({ host, path, bytes, status }) => ({
+				url: `https://${host}${path}`,
+				bytes,
+				status,
+			})),
+		);
+		assert.equal(
+			report.bytes,
+			responses.reduce((bytes, entry) => bytes + entry.bytes, 0),
+		);
+		assert.deepEqual(
+			entries
+				.filter((entry) => entry.type === "acquired")
+				.map((entry) => entry.item),
+			report.items,
+		);
+		assert.equal(
+			new Set(report.items.map(({ url }) => url)).size,
+			report.items.length,
+		);
+	}
+
+	function assertRestartIsIdle(job, report) {
+		const manifest = readFileSync(job.manifest, "utf8");
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const repeated = execute(job.resume);
+			assert.deepEqual(repeated.requests, []);
+			assert.deepEqual(repeated.report, report);
+			assert.equal(readFileSync(job.manifest, "utf8"), manifest);
+		}
+	}
+
+	const robotsBytes = Buffer.byteLength("User-agent: *\nDisallow: /blocked\n");
+	const priorBytes = 2 * robotsBytes + Buffer.byteLength(expected.get(table));
+	const caps = [
+		{ budget: "request", maxRequests: 4, maxBytes: 4096, reservedBytes: 512 },
+		{
+			budget: "byte",
+			maxRequests: 10,
+			maxBytes: priorBytes + 64,
+			reservedBytes: 64,
+		},
+	];
+	for (const { budget, maxRequests, maxBytes, reservedBytes } of caps) {
+		await t.test(
+			`a pre-dispatch reservation survives a crash at the ${budget} limit`,
+			() => {
+				const run = job(`reserved-${budget}`, `${budget}.json`);
+				writeFileSync(
+					join(cwd, `${budget}.json`),
+					JSON.stringify({
+						seeds: [table, interruptedUrl, `${files}/2021/report.pdf`],
+						origins: [site, files],
+						delayMs: 0,
+						maxRequests,
+						maxBytes,
+						maxFileBytes: 512,
+					}),
+				);
+				const { requests } = execute(run.collect, { phase: "reserved" });
+				assert.deepEqual(
+					requests.map(({ host, path }) => `https://${host}${path}`),
+					[`${site}/robots.txt`, table, `${files}/robots.txt`],
+				);
+				const { report: before } = execute(["inspect", ...run.ref]);
+				assert.equal(before.requests, 4);
+				assert.equal(before.bytes, priorBytes);
+				assert.equal(before.reservedBytes, reservedBytes);
+				assert.equal(before.coverage, "PARTIAL");
+				assert.equal(before.pending, 2);
+				assert.deepEqual(
+					before.items.map(({ url }) => url),
+					[table],
+				);
+
+				let first;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					const resumed = execute(run.resume);
+					const { elapsedMs, updatedAt, ...stable } = resumed.report;
+					assert.deepEqual(resumed.requests, []);
+					assert.equal(stable.stoppedBy, "BUDGET_EXHAUSTED");
+					assert.equal(stable.coverage, "PARTIAL");
+					assert.equal(stable.pending, before.pending);
+					assert.equal(stable.requests, before.requests);
+					assert.equal(stable.bytes, priorBytes + reservedBytes);
+					assert.deepEqual(stable.items, before.items);
+					assert.equal(
+						readFileSync(blobPath(run.store, before.items[0].hash), "utf8"),
+						expected.get(table),
+					);
+					assertLedger(run, stable, requests, [
+						{ url: interruptedUrl, bytes: reservedBytes },
+					]);
+					first ??= stable;
+					assert.deepEqual(stable, first);
+				}
+			},
+		);
+	}
+
+	for (const phase of ["cursor", "published"]) {
+		await t.test(`recovery is idempotent at the ${phase} boundary`, () => {
+			const run = job(phase);
+			const { requests: before } = execute(run.collect, { phase });
+			const { report } = execute(["inspect", ...run.ref]);
+			assert.equal(report.items.length, 0);
+			assert.equal(report.coverage, "PARTIAL");
+			assert.ok(report.pending > 0);
+			assert.equal(report.reservedBytes, 0);
+			assert.equal(
+				report.bytes,
+				before.reduce((total, request) => total + request.bytes, 0),
+			);
+			writeFileSync(
+				join(cwd, "changed.json"),
+				JSON.stringify({ ...config, maxRequests: config.maxRequests + 1 }),
+			);
+			const refused = execute(job(phase, "changed.json").resume, { status: 1 });
+			assert.deepEqual(refused.requests, []);
+			assert.deepEqual(execute(["inspect", ...run.ref]).report, report);
+			const last = before.at(-1);
+			if (phase === "cursor") {
+				assert.equal(last.path, "/feed");
+				assert.ok(!report.edges.some((e) => e.method === "pagination"));
+			} else {
+				const original = expected.get(`https://${last.host}${last.path}`);
+				const digest = hash(original);
+				assert.equal(
+					readFileSync(blobPath(run.store, digest), "utf8"),
+					original,
+				);
+				assert.deepEqual(
+					execute(["verify", ...run.ref]).report.reconciliation
+						.unreferencedBlobs,
+					[digest],
+				);
+			}
+			const after = execute(run.resume);
+			assertArchive(after.report, run.store);
+			assertLedger(run, after.report, [...before, ...after.requests]);
+			assertRestartIsIdle(run, after.report);
+			assert.deepEqual(readdirSync(join(run.store, "staging")), []);
+			assert.equal(execute(["verify", ...run.ref]).report.ok, true);
+		});
+	}
+
+	await t.test(
+		"recovery discards partial staging and settles the interrupted transfer once",
+		() => {
+			const run = job("interrupt");
+			const { requests: before } = execute(run.collect, { phase: "interrupt" });
+			assert.equal(before.at(-1)?.path, interruptedPath);
+			const { report: paused } = execute(["inspect", ...run.ref]);
+			assert.equal(paused.requests, before.length);
+			assert.equal(paused.reservedBytes, config.maxFileBytes);
+			const staging = join(run.store, "staging");
+			const parts = readdirSync(staging);
+			assert.equal(parts.length, 1);
+			assert.equal(readFileSync(join(staging, parts[0]), "utf8"), "%PDF-1.4");
+			const blobs = readdirSync(join(run.store, "blobs", "sha256"), {
+				recursive: true,
+			}).filter((name) => name.length > 2);
+			const valid = new Set([...expected.values()].map(hash));
+			for (const name of blobs) {
+				const bytes = readFileSync(join(run.store, "blobs", "sha256", name));
+				assert.ok(valid.has(hash(bytes)), name);
+				assert.ok(name.endsWith(hash(bytes)), name);
+			}
+			const { report, requests: after } = execute(run.resume);
+			assertArchive(report, run.store);
+			assertLedger(
+				run,
+				report,
+				[...before.slice(0, -1), ...after],
+				[{ url: interruptedUrl, bytes: paused.reservedBytes }],
+			);
+			assertRestartIsIdle(run, report);
+			assert.deepEqual(readdirSync(staging), []);
+			assert.ok(after.some((r) => r.path === interruptedPath));
+			for (const item of paused.items) {
+				assert.deepEqual(
+					report.items.find(({ url }) => url === item.url),
+					item,
+				);
+				assert.ok(
+					!after.some(
+						({ host, path }) => `https://${host}${path}` === item.url,
+					),
+				);
+			}
+			assert.equal(execute(["verify", ...run.ref]).report.ok, true);
+		},
+	);
+
+	await t.test(
+		"recovery preserves a committed reference without downloading it again",
+		() => {
+			const run = job("referenced");
+			const { requests: before } = execute(run.collect, {
+				phase: "referenced",
+			});
+			const { report: paused } = execute(["inspect", ...run.ref]);
+			assert.equal(paused.coverage, "PARTIAL");
+			assert.ok(paused.pending > 0);
+			assert.equal(before.at(-1)?.path, interruptedPath);
+			assert.ok(paused.items.some(({ url }) => url === interruptedUrl));
+			assert.equal(execute(["verify", ...run.ref]).report.ok, true);
+
+			const { report, requests: after } = execute(run.resume);
+			assertArchive(report, run.store);
+			for (const item of paused.items) {
+				assert.deepEqual(
+					report.items.find(({ url }) => url === item.url),
+					item,
+				);
+				assert.ok(
+					!after.some(
+						({ host, path }) => `https://${host}${path}` === item.url,
+					),
+				);
+			}
+			assertLedger(run, report, [...before, ...after]);
+			assertRestartIsIdle(run, report);
+			assert.equal(execute(["verify", ...run.ref]).report.ok, true);
+		},
+	);
+
+	for (const damage of ["missing", "corrupt"]) {
+		await t.test(
+			`resume refuses a ${damage} committed original before requesting more work`,
+			() => {
+				const run = job(damage);
+				execute(run.collect, { phase: "referenced" });
+				const { report } = execute(["inspect", ...run.ref]);
+				assert.equal(report.coverage, "PARTIAL");
+				assert.ok(report.pending > 0);
+				const { hash, url } = report.items.find(
+					({ url }) => url === interruptedUrl,
+				);
+				const original = blobPath(run.store, hash);
+				if (damage === "missing") rmSync(original);
+				else writeFileSync(original, Buffer.alloc(expected.get(url).length));
+				const verified = execute(["verify", ...run.ref], { status: 1 });
+				assert.equal(verified.report.ok, false);
+				assert.deepEqual(verified.report.failed, [{ hash, url }]);
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const failed = execute(run.resume, { status: 1 });
+					assert.deepEqual(failed.requests, []);
+					assert.deepEqual(execute(["inspect", ...run.ref]).report, report);
+				}
+			},
+		);
+	}
 });

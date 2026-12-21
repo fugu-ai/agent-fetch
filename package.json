@@ -29,6 +29,7 @@
     "verify:architecture": "node --test test/boundaries.test.js",
     "lint": "tsc --noEmit && biome lint src test",
     "test": "npm run build && node --test test/*.test.js",
+    "verify:recovery": "npm run build && node --test --test-name-pattern=\"installed CLI recovery across durable boundaries\" test/archive.test.js",
     "test:tls": "npm run build && AGENT_FETCH_TLS_TEST=1 node --test test/tls.test.js",
     "study:coverage": "npm run build && node scripts/coverage-study.mjs",
     "verify": "bash scripts/check.sh"
