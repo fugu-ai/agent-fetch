@@ -1,3 +1,4 @@
+import type { OperatorPolicy } from "./operator.js";
 import type { HttpCloakOptions } from "../core/contracts.js";
 import { allowOrigins, webUrl } from "../core/policy.js";
 
@@ -16,6 +17,7 @@ const limits = {
 	maxSitemaps: 16,
 	maxSitemapDepth: 3,
 };
+export const limitKeys = Object.keys(limits) as (keyof typeof limits)[];
 export type CollectionConfig = Partial<typeof limits> & {
 	seeds: string[];
 	origins: string[];
@@ -29,18 +31,33 @@ export type CollectionConfig = Partial<typeof limits> & {
 	httpcloak?: boolean | HttpCloakOptions;
 };
 export type HttpCloakPolicy = Required<HttpCloakOptions>;
-export type Policy = Required<Omit<CollectionConfig, "directMedia" | "httpcloak">> & {
+export type Policy = Required<
+	Omit<CollectionConfig, "directMedia" | "httpcloak">
+> & {
+	single?: true;
 	directMedia?: true;
 	httpcloak?: HttpCloakPolicy;
 };
+export type RunPolicy = Policy & { operator?: OperatorPolicy };
 export function normalize(input: string) {
 	return webUrl(input).href;
 }
 export function plan(config: CollectionConfig): Policy {
+	return validate(config, false);
+}
+
+// Operator defaults are validated before any agent has selected a target.
+export function operatorDefaults(
+	config: Omit<CollectionConfig, "seeds">,
+): Policy {
+	return validate({ ...config, seeds: [] }, true);
+}
+
+function validate(config: CollectionConfig, defaults: boolean): Policy {
 	if (!config || typeof config !== "object")
 		throw new Error("Expected a collection configuration");
 	const keys = new Set([
-		...Object.keys(limits),
+		...limitKeys,
 		"seeds",
 		"origins",
 		"documentOrigins",
@@ -73,7 +90,7 @@ export function plan(config: CollectionConfig): Policy {
 	const allowed = allowOrigins(origins);
 	allowOrigins(documents);
 	function sources(key: "seeds" | "feeds") {
-		return list(key, key === "feeds").map((input) => {
+		return list(key, key === "feeds" || defaults).map((input) => {
 			const url = normalize(input);
 			if (!allowed(new URL(url)))
 				throw new Error(`${key} must be within origins`);
@@ -81,7 +98,7 @@ export function plan(config: CollectionConfig): Policy {
 		});
 	}
 	const numeric = { ...limits };
-	for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
+	for (const key of limitKeys) {
 		const n = config[key] === undefined ? limits[key] : config[key];
 		if (
 			!Number.isSafeInteger(n) ||
@@ -172,7 +189,7 @@ export function plan(config: CollectionConfig): Policy {
 }
 
 // Retain first-seen order for work. Earlier journals can contain canonical aliases.
-export function canonicalPolicy(policy: Policy): Policy {
+export function canonicalPolicy(policy: RunPolicy): RunPolicy {
 	return {
 		...policy,
 		expectedSha256: Object.fromEntries(

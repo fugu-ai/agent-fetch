@@ -1,3 +1,5 @@
+import { balance, type Usage } from "./aggregate.js";
+import { allowedPath } from "./operator.js";
 import { setTimeout as wait } from "node:timers/promises";
 import {
 	FetchError,
@@ -17,6 +19,14 @@ import type { Stage } from "./store.js";
 export class Stop extends Error {}
 export class Deferred extends Error {}
 export class Refusal extends Error {}
+export function cancelled(signal: AbortSignal) {
+	return (
+		signal.aborted ||
+		(signal as AbortSignal & { cancelled?: () => boolean }).cancelled?.() ===
+			true
+	);
+}
+
 type Rules = ReturnType<typeof parseRobots>;
 type RecordEvent = (event: Event) => void;
 
@@ -41,6 +51,7 @@ export class Network {
 		private record: RecordEvent,
 		private signal: AbortSignal,
 		private remaining: () => number,
+		private prior?: Usage,
 	) {
 		if (state.policy.httpcloak)
 			this.transport = httpcloakTransport(state.policy.httpcloak);
@@ -75,20 +86,40 @@ export class Network {
 	) {
 		const s = this.state,
 			p = s.policy;
+		if (cancelled(this.signal)) throw new Stop("INTERRUPTED");
+		const availableMs = this.remaining();
+		if (p.operator && availableMs <= 0) throw new Stop("TIME_BUDGET");
 		if (s.requests >= p.maxRequests || s.bytes >= p.maxBytes)
 			throw new Stop("BUDGET_EXHAUSTED");
-		const pause = (s.nextAt.get(url.origin) ?? 0) - Date.now();
-		if (pause >= this.remaining() || pause >= p.requestTimeoutMs)
+		if (p.operator) {
+			if (!this.prior) throw new Error("Missing aggregate usage");
+			const budget = balance(p.operator, this.prior, s);
+			if (budget.remainingRequests === 0 || budget.remainingBytes === 0)
+				throw new Stop("AGGREGATE_EXHAUSTED");
+			cap = Math.min(
+				cap,
+				budget.remainingBytes ?? Infinity,
+				p.operator.maxWireBytes,
+			);
+		}
+		const pause =
+			Math.max(
+				s.nextAt.get(url.origin) ?? 0,
+				this.prior?.nextAt.get(url.origin) ?? 0,
+			) - Date.now();
+		if (pause >= availableMs || pause >= p.requestTimeoutMs)
 			throw new Deferred();
 		if (pause > 0) await wait(pause, undefined, { signal });
 		signal.throwIfAborted();
-		if (this.remaining() <= 0) throw new Stop("TIME_BUDGET");
+		if (cancelled(this.signal)) throw new Stop("INTERRUPTED");
+		const remainingMs = this.remaining();
+		if (remainingMs <= 0) throw new Stop("TIME_BUDGET");
 		this.record({
 			type: "request",
 			url: url.href,
 			purpose,
 			limit: Math.min(cap, p.maxBytes - s.bytes),
-			deadline: Date.now() + Math.min(this.remaining(), p.requestTimeoutMs),
+			deadline: Date.now() + Math.min(remainingMs, p.requestTimeoutMs),
 			nextAt: Date.now() + Math.max(delay, p.delayMs),
 		});
 	}
@@ -101,7 +132,9 @@ export class Network {
 	) {
 		const p = this.state.policy;
 		const isRules = robotsOrigin !== undefined;
-		const timeoutMs = Math.min(this.remaining(), p.requestTimeoutMs);
+		const remainingMs = this.remaining();
+		const timeoutMs = Math.min(remainingMs, p.requestTimeoutMs);
+		const taskLimited = p.operator && remainingMs <= p.requestTimeoutMs;
 		if (timeoutMs <= 0) throw new Stop("TIME_BUDGET");
 		let admissionError: unknown;
 		let status: number | undefined;
@@ -128,9 +161,16 @@ export class Network {
 				transport: this.transport,
 				allow: (u, ctx) => {
 					if (ctx.hop) this.settle(0, ctx.redirectStatus);
-					const allowed =
+					const listing = purpose === "feed" || purpose === "sitemap";
+					const inScope =
 						p.origins.includes(u.origin) ||
-						p.documentOrigins.includes(u.origin);
+						((!p.operator || !listing) && p.documentOrigins.includes(u.origin));
+					const allowed =
+						inScope &&
+						(!p.operator ||
+							(isRules
+								? u.href === `${u.origin}/robots.txt`
+								: allowedPath(p.operator, u)));
 					if (!allowed) admission(u, ctx, "refused", "DENIED_URL");
 					return allowed;
 				},
@@ -140,7 +180,7 @@ export class Network {
 				maxDials: 4,
 				maxLookups: 32,
 				ceilingBytes: cap,
-				maxWireBytes: cap,
+				maxWireBytes: Math.min(cap, p.operator?.maxWireBytes ?? Infinity),
 				maxBytes: (response) => {
 					// Record the server's instructions even if its body is rejected.
 					status = response.status;
@@ -162,6 +202,7 @@ export class Network {
 							ctx.signal,
 							rules?.crawlDelayMs ?? 0,
 						);
+						if (cancelled(this.signal)) throw new Stop("INTERRUPTED");
 						admission(u, ctx, "approved");
 						return true;
 					} catch (e) {
@@ -210,6 +251,8 @@ export class Network {
 					redirectStatus ? "refused" : undefined,
 					status === 429 ? robotsOrigin : undefined,
 				);
+			if (taskLimited && err instanceof FetchError && err.code === "TIMEOUT")
+				throw new Stop("TIME_BUDGET");
 			if (isRules && status === 429 && !signal.aborted) throw new Deferred();
 			throw error;
 		}

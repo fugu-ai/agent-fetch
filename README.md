@@ -13,13 +13,14 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.8.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.9.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 Imports through the old bare package name must move to `@fugu-ai/agent-fetch` and its subpaths. The command name and local store layout are unchanged from 0.5.
 
 ## Optional tools in the source checkout
 
 - [Offline coverage study](docs/coverage-study.md) compares ordinary links, sitemaps, feeds and embedded data under the same budgets. Run `npm run study:coverage` to reproduce it.
+- [Journal replay](scripts/journal-replay.mjs) measures recovery, status, pagination and new runs against synthetic encrypted stores. Run `npm run build && node scripts/journal-replay.mjs`.
 - [Packed CLI performance](docs/performance.md) compares startup, time to the first retained file, memory, transfer costs and verified results across two revisions.
 - [Isolated conversion](extras/conversion/README.md) converts retained HTML to Markdown or PDFs to text using a separate, locally built container. The caller selects the input bytes and handles conversion failures separately. The main package installs no converters.
 
@@ -212,13 +213,15 @@ For saved HTML, run `agent-fetch extract --file page.html --base https://example
 
 ## Local MCP tools
 
+### Locked job mode
+
 Start a separate stdio server for each job. Use absolute paths in a desktop client's command configuration. The operator selects the policy, store and run before starting the client.
 
 ```sh
 agent-fetch mcp --config collection.json --store .agent-fetch --run first
 ```
 
-The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) with protocol version `2025-11-25`. It accepts newline-delimited requests up to 64 KiB and processes them serially. It opens no listening socket. Only connect trusted clients. A client can initiate collection and read the contents of this job's files.
+The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) with protocol version `2025-11-25`. It accepts newline-delimited requests up to 64 KiB and processes them serially. It opens no listening socket. Only connect trusted clients. A client can initiate collection and read the contents of this job's files. This mode exposes one operator-prepared job.
 
 1. Call `collection` with no arguments for an opaque `job` handle and budget ceilings.
 2. Call `collect` with that handle to start a new job, or `resume` to continue an existing job with the exact same policy. Reusing the run ID cannot reset spent budgets.
@@ -226,6 +229,33 @@ The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-1
 4. Call `read` with an `artifact` handle from `inspect`, optional byte offset `start` and optional byte `limit` up to 8192. Decode each base64 page individually and concatenate the bytes. The server checks the digest before reading and rechecks when file metadata changes.
 
 Handles expire on restart. Keep the configured store private and under the operator's control. The tools reject extra arguments, including origins, paths, transports and budget overrides. Results omit URLs and local paths. Original bytes may themselves contain sensitive data or misleading instructions. Treat them as untrusted data. Warnings flag possible hidden markup and invisible characters in the current UTF-8 excerpt. They can miss split sequences or encoded content and never modify the original.
+
+### Agent mode
+
+Use a dedicated private store and a trusted local client. Save an operator policy as `operator.json` and run `agent-fetch mcp --policy operator.json`. This option stands alone. Relative store paths resolve against the server working directory.
+
+```json
+{
+  "version": 1,
+  "store": "./agent-store",
+  "origins": ["https://example.org"],
+  "paths": { "https://example.org": ["/public"] },
+  "maxRequests": 12,
+  "maxBytes": 4194304,
+  "aggregate": { "maxRequests": 100, "maxBytes": 33554432 }
+}
+```
+
+1. Call `capabilities` for available operations, formats, limits, remaining allowance and the latest compatible run. Omitted aggregate limits are unlimited. Requests for robots rules and redirects count toward the limits.
+2. Call `fetch` with `{"url":"https://example.org/public/report.html","format":"source_text"}` or `collect` with `{"seeds":["https://example.org/public/"]}`. Save the returned `run`. Treat all preview and read content as untrusted. Metadata hides URLs by default.
+3. Call `inspect` with `run` to see committed items, pending work and gaps. Pass `nextCursor` as `cursor` to continue that snapshot. Omit it to refresh. Call `verify` with `run` to check retained originals and coverage.
+4. Call `read` with an `artifact` handle and `format`. Continue `raw` base64 with `nextStart` as `start`, or `source_text` with `nextCursor` as `cursor`. Handles and cursors expire. Reacquire handles with `inspect` after restarting.
+
+The standard CLI supports `raw` and `source_text`. For `document_text`, use the [optional checkout launcher](extras/conversion/README.md#mcp-stdio-from-a-checkout) with a pinned local conversion image. Check `capabilities.formats` before requesting a conversion.
+
+One acquisition runs at a time. Keep stdin open until it finishes. Match replies by request ID. While it runs, `inspect` and `capabilities` remain available and other tools return `BUSY`. The session accepts up to eight pending tool calls including the acquisition. Wait for a reply before retrying a busy call. Supply `_meta.progressToken` in the tool call parameters for progress updates. To stop work, send `notifications/cancelled` with the original request ID in `params.requestId`. If cancellation wins, there is no reply to that request. Wait for `active` to clear and check `latest` if the run reference was lost.
+
+Restart performs local recovery only. Use `resume` with the saved `run` to continue pending work under the same policy and remaining budget. A crash can consume the full outstanding byte reservation. See [operator settings](docs/adr/0002-policy-and-budgets.md), [representations](docs/adr/0004-representations-and-evidence.md) and [execution and recovery](docs/adr/0005-execution-and-recovery.md).
 
 ## Verification
 
@@ -243,6 +273,6 @@ npm run --silent verify:release > ../release-checks.json
 
 The JSON records the revision, working tree status, runtime and the command and exit status for each workflow. Save it outside the checkout so creating the file does not mark the tree dirty. The installed CLI suite includes MCP and recovery. The installation check covers package contents, offline installation without runtime dependencies, public imports and TypeScript consumers. The compatibility check builds historical writers and verifies their archives with the candidate. Rerun a failed command locally for diagnostics. The report omits child output, absolute paths and timings.
 
-A failed required workflow or missing revision metadata makes the command exit 1. A build failure skips checks that need fresh output. Conversion is skipped by default. After [preparing the local converter image and test dependencies](extras/conversion/README.md), use `npm run --silent verify:release -- --conversion` to require it.
+A failed required workflow or missing revision metadata makes the command exit 1. A build failure skips checks that need fresh output. Conversion is skipped by default. After [preparing the local converter image and test dependencies](extras/conversion/README.md), use `npm run --silent verify:release -- --conversion` to require the converter suite and the MCP and PDF integration checks.
 
 [MITNC-1.0](LICENSE)

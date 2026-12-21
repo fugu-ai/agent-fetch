@@ -41,3 +41,6 @@ jobs:
           npm ci --min-release-age=2 --ignore-scripts --no-audit
           docker build --tag agent-fetch-conversion:local .
           npm run test:docker
+      - name: Verify optional document views through MCP
+        if: matrix.node == 24
+        run: AGENT_FETCH_DOCUMENT_TEST=1 node --test --test-concurrency=1 test/conversion-mcp.test.js test/representations.test.js

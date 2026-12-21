@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AccessGate, Edge } from "../extraction/index.js";
-import type { Policy } from "./config.js";
+import type { RunPolicy as Policy } from "./config.js";
 
 export type Coverage = "PARTIAL" | "UNKNOWN" | "COMPLETE";
 export type Work = {
@@ -12,6 +12,7 @@ export type Work = {
 export type Gap = {
 	url: string;
 	reason: string;
+	status?: number;
 	gate?: AccessGate;
 	conflicts?: string[];
 	stage?: "discovery" | "acquisition";
@@ -23,6 +24,10 @@ export type Reference = Edge & {
 };
 export type Artifact = {
 	mediaType?: string;
+	contentType?: string;
+	status?: number;
+	retained?: false;
+	page?: true;
 	url: string;
 	finalUrl: string;
 	hash: string;
@@ -36,6 +41,7 @@ export type Artifact = {
 };
 type Expansion = { edges: Reference[]; next: Work[] };
 export type Event =
+	| { type: "resume" }
 	| {
 			type: "admission";
 			url: string;
@@ -166,10 +172,16 @@ export class State {
 				e.type === "acquired" &&
 				(this.map ||
 					e.item.url !== e.url ||
+					(e.item.retained === false) !==
+						(this.policy.operator?.retainOriginals === false) ||
 					!validHash(e.item.hash) ||
 					!Number.isSafeInteger(e.item.bytes) ||
 					e.item.bytes <= 0 ||
-					e.item.bytes > this.policy.maxFileBytes ||
+					(e.item.page && !this.policy.single) ||
+					e.item.bytes >
+						(e.item.page
+							? this.policy.maxPageBytes
+							: this.policy.maxFileBytes) ||
 					(!this.legacy && this.items.length >= this.policy.maxDocuments))
 			)
 				throw new Error("Invalid artifact");
@@ -211,6 +223,7 @@ export class State {
 				this.gaps.push({
 					url: e.url,
 					reason: e.reason,
+					...(e.status !== undefined && { status: e.status }),
 					stage: e.stage,
 					gate: e.gate,
 					conflicts: e.conflicts,
@@ -278,6 +291,9 @@ export class State {
 			}
 		}
 	}
+	get mode(): "fetch" | "map" | "collect" {
+		return this.policy.single ? "fetch" : this.map ? "map" : "collect";
+	}
 	get coverage(): Coverage {
 		return this.queue.size || this.stopped ? "PARTIAL" : grade(this.gaps);
 	}
@@ -300,7 +316,13 @@ function grade(gaps: Gap[]): Coverage {
 }
 
 export function publicScope(policy: Policy) {
-	const { seeds, feeds, expectedSha256, ...limits } = policy;
+	const {
+		seeds,
+		feeds,
+		expectedSha256,
+		operator: _operator,
+		...limits
+	} = policy;
 	return {
 		...limits,
 		origins: [...policy.origins],
@@ -321,7 +343,7 @@ export function coverageIndex(s: State) {
 		string,
 		Map<string, Gap & { stage: NonNullable<Gap["stage"]> }>
 	>();
-	function add({ url, reason, stage, gate, conflicts }: Gap) {
+	function add({ url, reason, stage, gate, conflicts, status }: Gap) {
 		let reasons = problems.get(url);
 		if (!reasons) {
 			reasons = new Map();
@@ -329,12 +351,15 @@ export function coverageIndex(s: State) {
 		}
 		const phase =
 			stage ??
-			(s.seen.get(url)?.kind === "document" ? "acquisition" : "discovery");
+			(s.policy.single || s.seen.get(url)?.kind === "document"
+				? "acquisition"
+				: "discovery");
 		reasons.set(`${phase}/${reason}`, {
 			url: publicUrl(url),
 			stage: phase,
 			...(gate && { gate }),
 			...(conflicts && { conflicts }),
+			...(status !== undefined && { status }),
 			reason,
 		});
 	}
@@ -403,6 +428,8 @@ export function displayItem(item: Artifact) {
 		bytes,
 		fetchedAt,
 		validated: !!validated,
+		...(item.status !== undefined && { status: item.status }),
+		...(item.retained === false && { retained: false as const }),
 		...(item.mediaType && { mediaType: item.mediaType }),
 		conflicts: item.conflicts ?? [],
 	};
@@ -429,7 +456,7 @@ export function displayEdge(e: Reference) {
 export function summary(run: string, s: State) {
 	return {
 		run,
-		mode: s.map ? "map" : "collect",
+		mode: s.mode,
 		scope: publicScope(s.policy),
 		...coverageReport(s),
 		startedAt: s.startedAt,
@@ -439,7 +466,11 @@ export function summary(run: string, s: State) {
 		elapsedMs: s.elapsed,
 		reservedBytes: s.active?.limit ?? 0,
 		stoppedBy: s.stopped ?? null,
-		gaps: s.gaps.map((g) => ({ url: publicUrl(g.url), reason: g.reason })),
+		gaps: s.gaps.map((g) => ({
+			url: publicUrl(g.url),
+			reason: g.reason,
+			...(g.status !== undefined && { status: g.status }),
+		})),
 		items: s.items.map(displayItem),
 		edges: s.edges.map((e) => ({
 			...displayEdge(e),
@@ -452,6 +483,8 @@ export function summary(run: string, s: State) {
 export function displayEvent({ event: e, at, elapsed }: RecordEntry) {
 	const base = { at, elapsed };
 	switch (e.type) {
+		case "resume":
+			return { ...base, type: e.type };
 		case "admission":
 			return {
 				...base,

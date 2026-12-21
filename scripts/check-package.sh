@@ -56,6 +56,9 @@ JS
   test -s node_modules/@fugu-ai/agent-fetch/LICENSE
 )
 
+AGENT_FETCH_INSTALLED_CLI="$tmp/node_modules/.bin/agent-fetch" \
+  node --test --test-name-pattern='agent stdio fetch and evidence' test/agent-protocol.test.js
+
 cp scripts/consumer.mts "$tmp/consumer.mts"
 node_modules/.bin/tsc --module nodenext --target ES2022 --strict --noEmit \
   --typeRoots "$PWD/node_modules/@types" "$tmp/consumer.mts"

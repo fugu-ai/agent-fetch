@@ -17,7 +17,7 @@ function charset(type: string) {
 	}
 }
 
-function* charsetLabels(body: Uint8Array, contentType: string) {
+export function* charsetLabels(body: Uint8Array, contentType: string) {
 	yield charset(contentType);
 	const prefix = Buffer.from(body.subarray(0, 1024)).toString("latin1");
 	for (const t of tokens(prefix)) {

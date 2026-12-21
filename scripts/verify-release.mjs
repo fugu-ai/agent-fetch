@@ -58,6 +58,22 @@ export function verifyRelease(execute, conversion) {
 	suite("properties", ["properties.test.js"]);
 	suite("installed-cli-mcp-and-recovery", ["archive.test.js"]);
 	suite("tls", ["tls.test.js"], ["env", "AGENT_FETCH_TLS_TEST=1"]);
+	if (conversion) {
+		const views = ["conversion-mcp.test.js", "representations.test.js"];
+		for (const name of views) files.delete(name);
+		check(
+			"document-views",
+			"env",
+			[
+				"AGENT_FETCH_DOCUMENT_TEST=1",
+				"node",
+				"--test",
+				"--test-concurrency=1",
+				...views.map((name) => `test/${name}`),
+			],
+			blocked,
+		);
+	}
 	if (files.size) suite("fetch-and-collection", [...files]);
 	check("installation", "bash", ["scripts/check-package.sh"], blocked);
 	check(
