@@ -149,3 +149,63 @@ test("a gate retains contradictory document evidence", () => {
 		},
 	);
 });
+
+test("implicit paragraph closure restores the surrounding gate visibility", () => {
+	const login = '<form action="/login"><input type="password"></form>';
+	for (const prefix of [
+		"<p hidden>",
+		"<p inert><span>",
+		"<p aria-hidden=true><section>",
+		"<p hidden><p>",
+	]) {
+		assert.equal(classify(prefix + login).gate, "login", prefix);
+	}
+	for (const prefix of [
+		"<div hidden><p>",
+		"<p hidden><button>",
+		"<fieldset disabled><p>",
+		"<div inert><p><section>",
+		"<p hidden><section hidden>",
+	]) {
+		assert.equal(classify(prefix + login).gate, undefined, prefix);
+	}
+	assert.equal(
+		classify('<form><p hidden><input type="password"></form>').gate,
+		undefined,
+	);
+});
+
+test("paragraph recovery respects foreign content, select and literal text", () => {
+	for (const body of [
+		'<p hidden><svg><foreignObject><form><input type="password"></form></foreignObject></svg></p>',
+		'<form><p hidden><select><option>A</option><hr><option>B</option></select><input type="password"></form>',
+		'<p hidden><plaintext><form><input type="password"></form>',
+	])
+		assert.equal(classify(body).gate, undefined, body);
+});
+
+test("an invalid root attribute still routes XML to its strict extractor", () => {
+	for (const [tag, kind] of [
+		["rss", "feed"],
+		["feed", "feed"],
+		["urlset", "sitemap"],
+		["other", "unknown"],
+	]) {
+		const body = `<?xml version="1.0"?><${tag} vendor="A & B"></${tag}>`;
+		assert.equal(
+			classify(body, { headers: { "content-type": "application/xml" } }).kind,
+			kind,
+		);
+	}
+});
+
+test("a non-HTML plaintext token cannot hide the rest of the page", () => {
+	const form = '<form><input type="password"></form>';
+	for (const prefix of [
+		"<svg><plaintext/></svg>",
+		"<select><plaintext></select>",
+	]) {
+		assert.equal(classify(prefix + form).gate, "login", prefix);
+	}
+	assert.equal(classify("<plaintext>" + form).gate, undefined);
+});

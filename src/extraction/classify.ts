@@ -221,8 +221,14 @@ export function classifyResponse({
 	if (markup) {
 		for (const t of tokens(text, "xml")) {
 			if (t.kind === "text" && !t.text.trim()) continue;
-			if (t.kind === "start") {
-				const local = t.name.split(":").at(-1);
+			const element =
+				t.kind === "start"
+					? t.name
+					: t.kind === "invalid"
+						? t.element
+						: undefined;
+			if (element) {
+				const local = element.split(":").at(-1);
 				if (local === "sitemapindex" || local === "urlset") xmlKind = "sitemap";
 				if (local === "rss" || local === "feed") xmlKind = "feed";
 			}

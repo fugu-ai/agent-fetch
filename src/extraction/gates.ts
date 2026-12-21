@@ -23,7 +23,13 @@ type Control =
 	| "subscribe";
 type Form = { action: string; modal: boolean; controls: Set<Control> };
 type Dialog = { id: string; controls: Set<Control> };
-type Frame = { tag: string; ignored: boolean; form?: Form; dialog?: Dialog };
+type Frame = {
+	tag: string;
+	ignored: boolean;
+	hidesContent: boolean;
+	form?: Form;
+	dialog?: Dialog;
+};
 
 const voidElements = new Set([
 	"area",
@@ -41,6 +47,34 @@ const voidElements = new Set([
 	"track",
 	"wbr",
 ]);
+
+// Recover a form after an unclosed paragraph only in ordinary HTML button
+// scope. Leave inherited visibility alone across other parsing contexts.
+const otherContexts = new Set(["math", "select", "svg"]);
+const scopeBoundary = new Set([
+	...otherContexts,
+	"applet",
+	"button",
+	"caption",
+	"html",
+	"marquee",
+	"object",
+	"table",
+	"td",
+	"th",
+	"template",
+]);
+
+function closeParagraph(stack: Frame[]) {
+	for (let i = stack.length - 1; i >= 0; i--) {
+		if (scopeBoundary.has(stack[i].tag)) return;
+		if (stack[i].tag !== "p" && stack[i].hidesContent) return;
+		if (stack[i].tag === "p") {
+			stack.length = i;
+			return;
+		}
+	}
+}
 
 function endpoint(value: string | undefined, url: string) {
 	if (!value?.trim()) return "";
@@ -119,15 +153,21 @@ export function bodyGate(
 		}
 		if (token.kind !== "start") continue;
 		const { name: tag, attrs } = token;
+		if (tag === "plaintext") {
+			if (stack.some((frame) => otherContexts.has(frame.tag))) continue;
+			break;
+		}
+		if (tag === "p" || (tag === "form" && !stack.at(-1)?.form))
+			closeParagraph(stack);
 		const parent = stack.at(-1);
-		const ignored = Boolean(
-			parent?.ignored ||
-				"hidden" in attrs ||
+		const hidesContent = Boolean(
+			"hidden" in attrs ||
 				"inert" in attrs ||
 				attrs["aria-hidden"]?.toLowerCase() === "true" ||
 				(tag === "dialog" && !("open" in attrs)) ||
 				(tag === "fieldset" && "disabled" in attrs),
 		);
+		const ignored = Boolean(parent?.ignored || hidesContent);
 		let { form, dialog } = parent ?? {};
 		if (!ignored) {
 			if (tag === "article") article = true;
@@ -154,7 +194,8 @@ export function bodyGate(
 			}
 		}
 		// A slash does not close an ordinary non-void HTML element.
-		if (!voidElements.has(tag)) stack.push({ tag, ignored, form, dialog });
+		if (!voidElements.has(tag))
+			stack.push({ tag, ignored, hidesContent, form, dialog });
 	}
 
 	const found = new Set<AccessGate>();

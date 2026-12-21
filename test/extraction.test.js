@@ -433,3 +433,50 @@ test("reordering a feed never drops distinct attachments or merges their evidenc
 		}
 	}
 });
+
+test("XML rejects invalid references before emitting URLs and retains earlier items", () => {
+	const prior = "<item><link>/first</link></item>";
+	for (const ref of [
+		"&unknown;",
+		"&nbsp;",
+		"&amp",
+		"&",
+		"&#0;",
+		"&#xD800;",
+		"&#x110000;",
+		"&#1;",
+		"&#xFFFF;",
+	]) {
+		const result = extractFeed(
+			`<rss><channel>${prior}<item><link>/a${ref}.pdf</link></item></channel></rss>`,
+			page,
+		);
+		assert.deepEqual(urls(result), ["https://example.test/first"], ref);
+		assert.deepEqual(result.gaps, ["MALFORMED_FEED"], ref);
+	}
+	const atom = extractFeed(
+		'<feed><entry><link href="/a&bad;.pdf"/></entry></feed>',
+		page,
+	);
+	assert.deepEqual(atom.edges, []);
+	assert.deepEqual(atom.gaps, ["MALFORMED_FEED"]);
+	const map = extractSitemap(
+		Buffer.from("<urlset><url><loc>/a&unknown;</loc></url></urlset>"),
+		page,
+	);
+	assert.deepEqual(map.edges, []);
+	assert.deepEqual(map.gaps, ["MALFORMED_SITEMAP"]);
+});
+
+test("XML decodes valid references once and leaves CDATA literal", () => {
+	const result = extractFeed(
+		"<rss><channel><item><link>/&#00000000065;&#x42;?x=1&amp;amp;y=2</link></item>" +
+			"<item><link><![CDATA[/a&unknown;.pdf]]></link></item></channel></rss>",
+		page,
+	);
+	assert.deepEqual(result.gaps, []);
+	assert.deepEqual(urls(result), [
+		"https://example.test/AB?x=1&amp;y=2",
+		"https://example.test/a&unknown;.pdf",
+	]);
+});

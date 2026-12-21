@@ -6,8 +6,9 @@ type Token =
 	| { kind: "text"; text: string }
 	| { kind: "start"; name: string; attrs: Attributes; empty: boolean }
 	| { kind: "end"; name: string }
-	| { kind: "invalid" };
+	| { kind: "invalid"; element?: string };
 
+// DTDs are rejected by the scanner, so only XML's five predefined names exist.
 const xmlNamed = new Map(
 	Object.entries({
 		amp: "&",
@@ -15,24 +16,45 @@ const xmlNamed = new Map(
 		gt: ">",
 		quot: '"',
 		apos: "'",
-		nbsp: "\u00a0",
 	}),
 );
-function unescapeXml(s: string) {
-	return s.replace(
-		/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,5});/g,
-		(raw, key: string) => {
-			if (!key.startsWith("#")) return xmlNamed.get(key) ?? raw;
-			const code =
-				key[1] === "x"
-					? Number.parseInt(key.slice(2), 16)
-					: Number(key.slice(1));
-			if (code > 0x10ffff || code === 0 || (code >= 0xd800 && code <= 0xdfff))
-				return "\ufffd";
-			return String.fromCodePoint(code);
-		},
-	);
+
+function xmlCharacter(key: string) {
+	if (!key.startsWith("#")) return xmlNamed.get(key);
+	const hex = key[1] === "x";
+	const code = Number.parseInt(key.slice(hex ? 2 : 1), hex ? 16 : 10);
+	// XML 1.0 Char production.
+	if (
+		code === 9 ||
+		code === 10 ||
+		code === 13 ||
+		(code >= 0x20 && code <= 0xd7ff) ||
+		(code >= 0xe000 && code <= 0xfffd) ||
+		(code >= 0x10000 && code <= 0x10ffff)
+	)
+		return String.fromCodePoint(code);
 }
+
+function unescapeXml(text: string) {
+	let start = text.indexOf("&");
+	if (start < 0) return text;
+	// Match at each ampersand and stop immediately on a malformed reference.
+	const reference = /&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/y;
+	let decoded = "";
+	let offset = 0;
+	while (start >= 0) {
+		reference.lastIndex = start;
+		const match = reference.exec(text);
+		if (!match) return undefined;
+		const value = xmlCharacter(match[1]);
+		if (value === undefined) return undefined;
+		decoded += text.slice(offset, start) + value;
+		offset = reference.lastIndex;
+		start = text.indexOf("&", offset);
+	}
+	return decoded + text.slice(offset);
+}
+
 // The HTML numeric reference replacements for 0x80–0x9f.
 const controlReplacements = [
 	0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030,
@@ -122,10 +144,12 @@ function* scanTokens(
 			const end = source.indexOf("<", i);
 			i = end < 0 ? n : end;
 			const text = source.slice(start, i);
-			yield {
-				kind: "text",
-				text: xml ? unescapeXml(text) : unescapeHtml(text),
-			};
+			const decoded = xml ? unescapeXml(text) : unescapeHtml(text);
+			if (decoded === undefined) {
+				yield invalid;
+				return;
+			}
+			yield { kind: "text", text: decoded };
 			continue;
 		}
 		if (source.startsWith("<!--", i)) {
@@ -235,8 +259,15 @@ function* scanTokens(
 				yield invalid;
 				return;
 			}
-			if (!closing)
-				attrs[key] ??= xml ? unescapeXml(value) : unescapeHtml(value, true);
+			if (!closing && !(key in attrs)) {
+				const decoded = xml ? unescapeXml(value) : unescapeHtml(value, true);
+				if (decoded === undefined) {
+					// Retain only the element name for routing. Never expose invalid attributes.
+					yield { kind: "invalid", element: name };
+					return;
+				}
+				attrs[key] = decoded;
+			}
 			whitespace();
 		}
 		if (i >= n) {
