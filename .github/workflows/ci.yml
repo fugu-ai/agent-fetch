@@ -20,6 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The compatibility suite builds pinned historical writers.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -28,6 +30,8 @@ jobs:
       - run: npm ci --min-release-age=2 --ignore-scripts --no-audit
       - name: Check version, lint, types, tests and installed packages
         run: bash scripts/check.sh
+      - name: Verify installed package and historical archive compatibility
+        run: node scripts/compatibility.mjs
       - name: Verify local TLS handshakes with ephemeral certificates
         run: npm run test:tls
       - name: Test optional converters in isolated local containers
