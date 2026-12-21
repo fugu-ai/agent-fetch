@@ -331,6 +331,7 @@ function summarize(samples) {
 const { values } = parseArgs({
 	options: {
 		baseline: { type: "string", default: "9175ef0" },
+		candidate: { type: "string", default: "HEAD" },
 		runs: { type: "string", default: "7" },
 	},
 });
@@ -339,13 +340,11 @@ assert.ok(
 	Number.isSafeInteger(replicas) && replicas >= 2,
 	"--runs must be an integer of at least 2",
 );
-const baseline = git(
-	"rev-parse",
-	"--verify",
-	"--end-of-options",
-	`${values.baseline}^{commit}`,
-);
-const candidate = git("rev-parse", "HEAD");
+function revision(ref) {
+	return git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
+}
+const baseline = revision(values.baseline);
+const candidate = revision(values.candidate);
 const sandbox = mkdtempSync(join(tmpdir(), "agent-fetch-performance-"));
 try {
 	const builds = {};

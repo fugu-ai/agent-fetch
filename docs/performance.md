@@ -1,12 +1,12 @@
 # Packed CLI performance
 
-Run this opt-in benchmark from a checkout with Node 22 or newer, Git, tar, npm and the repository's dev dependencies installed.
+Run this opt-in benchmark from a checkout with Node 22.13 or newer, Git, tar, npm and the repository's dev dependencies installed.
 
 ```sh
-node scripts/performance.mjs --baseline 9175ef0 --runs 7 > /tmp/agent-fetch-performance.json
+node scripts/performance.mjs --baseline 9175ef0 --candidate 8a2a3bd --runs 7 > /tmp/agent-fetch-performance.json
 ```
 
-The runner builds clean source snapshots of the baseline and current `HEAD` using the same installed TypeScript compiler. It packs each with `npm pack` and installs the tarball offline into a scratch directory. It uses the current checkout's archive fixture for both revisions and records the fixture digest, collection settings, source commits, package checksums and runtime versions in the JSON. Each pair runs serially, with baseline and candidate order swapped on alternating iterations. Each sample gets a fresh working directory and archive. Its repeat collection uses a second run ID in that archive against the same unchanged responses.
+The example pins both revisions from the table below. Omit `--candidate` to compare against the current `HEAD`. The runner builds clean source snapshots of both commits using the same installed TypeScript compiler. It packs each with `npm pack` and installs the tarball offline into a scratch directory. It uses the current checkout's archive fixture for both revisions and records the fixture digest, collection settings, source commits, package checksums and runtime versions in the JSON. Each pair runs serially, with baseline and candidate order swapped on alternating iterations. Each sample gets a fresh working directory and archive. Its repeat collection uses a second run ID in that archive against the same unchanged responses.
 
 The fixture exercises HTML listings across 12 years, robots rules, a cross-origin redirect, duplicate content, paginated feed data, embedded JSON and an ETag. The replay uses Node's HTTP parser and rejects actual socket connections. Both collections have to retain every expected URL with the expected final URL and byte-for-byte content. The installed CLI's `verify` command checks each run as well.
 
