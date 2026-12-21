@@ -67,6 +67,7 @@ function expand(
 			(!p.origins.includes(u.origin) && !p.documentOrigins.includes(u.origin))
 		) {
 			ref.decision = "outside";
+			ref.reason = "OUT_OF_SCOPE";
 			if (kind !== "page") reasons.add("OUT_OF_SCOPE");
 		} else if (s.map && doc) ref.decision = "candidate";
 		else if (s.seen.has(url) || queued.has(url) || url === parent) {
@@ -79,7 +80,8 @@ function expand(
 				: depth > p.maxDepth && kind !== "feed")
 		) {
 			ref.decision = "pruned";
-			reasons.add(kind === "sitemap" ? "SITEMAP_LIMIT" : "DEPTH_LIMIT");
+			ref.reason = kind === "sitemap" ? "SITEMAP_LIMIT" : "DEPTH_LIMIT";
+			reasons.add(ref.reason);
 		} else {
 			if (kind === "sitemap") maps++;
 			queued.add(url);
@@ -107,8 +109,8 @@ export async function processWork(
 ): Promise<Event> {
 	const p = s.policy;
 	const { url } = work;
-	function gap(reason: string): Event {
-		return { type: "gap", url, reason };
+	function gap(reason: string, stage?: Gap["stage"]): Event {
+		return { type: "gap", url, reason, stage };
 	}
 	if (work.kind === "index") {
 		const origin = new URL(url).origin;
@@ -133,7 +135,7 @@ export async function processWork(
 		return expand(s, work, url, { edges, gaps });
 	}
 	if (work.kind === "document" && s.items.length >= p.maxDocuments)
-		return gap("DOCUMENT_LIMIT");
+		return gap("DOCUMENT_LIMIT", "acquisition");
 	const stage = new Stage(store);
 	try {
 		const reuse =
@@ -152,7 +154,7 @@ export async function processWork(
 			finalUrl === url &&
 			response.redirects.length === 0
 		) {
-			if (!intact(store, reuse)) return gap("MISSING_BLOB");
+			if (!intact(store, reuse)) return gap("MISSING_BLOB", "acquisition");
 			return {
 				type: "acquired",
 				url,
@@ -167,7 +169,12 @@ export async function processWork(
 			body: prefix,
 		});
 		if (info.kind === "gate" || info.kind === "error")
-			return gap(info.reason ?? "ACCESS_RESTRICTED");
+			return {
+				type: "gap",
+				url,
+				refused: info.kind === "gate",
+				reason: info.reason ?? "ACCESS_RESTRICTED",
+			};
 		if (status !== 200) return gap(`HTTP_${status}`);
 		const listing = work.kind === "sitemap" || work.kind === "feed";
 		const documentOnly =
@@ -182,8 +189,9 @@ export async function processWork(
 		if (!listing && info.kind === "document") {
 			if (s.map) return gap("UNEXPECTED_DOCUMENT");
 			if (stage.size > p.maxFileBytes || !stage.size)
-				return gap("INVALID_FILE_SIZE");
-			if (s.items.length >= p.maxDocuments) return gap("DOCUMENT_LIMIT");
+				return gap("INVALID_FILE_SIZE", "acquisition");
+			if (s.items.length >= p.maxDocuments)
+				return gap("DOCUMENT_LIMIT", "acquisition");
 			const item = stage.publish(
 				{
 					url,
@@ -195,7 +203,7 @@ export async function processWork(
 				},
 				p.expectedSha256[url],
 			);
-			if (!item) return gap("DIGEST_MISMATCH");
+			if (!item) return gap("DIGEST_MISMATCH", "acquisition");
 			return { type: "acquired", url, item };
 		}
 		if (documentOnly) return gap(info.reason ?? "EXPECTED_DOCUMENT");
@@ -222,7 +230,7 @@ export async function processWork(
 			for (const edge of extra.edges) result.edges.push(edge);
 			result.gaps.push(...extra.gaps);
 		}
-		if (!result.edges.length && !result.gaps.length && work.depth === 0)
+		if (!result.edges.length && !result.gaps.length)
 			result.gaps.push("EMPTY_LISTING");
 		return expand(s, work, finalUrl, result);
 	} finally {

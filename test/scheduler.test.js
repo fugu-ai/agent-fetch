@@ -200,6 +200,8 @@ test("published SHA-256 pins are checked before committing a document", async (t
 	);
 	assert.equal(result.items.length, 0);
 	assert.equal(result.gaps[0].reason, "DIGEST_MISMATCH");
+	assert.equal(result.acquisition, "PARTIAL");
+	assert.equal(result.discovery, "COMPLETE");
 });
 test("Crawl-delay covers the first request after loading robots", async (t) => {
 	const { job, requests } = harness(t, (url) =>
@@ -291,4 +293,137 @@ test("a short feed cannot withdraw originals and complete pagination counts all 
 		(await collect(config, { ...job, run: "both" })).coverage,
 		"COMPLETE",
 	);
+});
+
+test("coverage follows shared targets across redirects and keeps both stages", async (t) => {
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url.endsWith("/one"))
+			return { status: 302, headers: { Location: "/catalog?token=hidden" } };
+		if (url.endsWith("/missing.pdf")) return { status: 404 };
+		if (url.endsWith("/empty")) return { body: "<html></html>" };
+		if (url.endsWith("/ok.pdf")) return { body: "%PDF-1.7" };
+		return {
+			body:
+				'<a href="/missing.pdf">a</a><a href="/missing.pdf">b</a>' +
+				(url.endsWith("/two") ? "" : '<a href="/empty">next</a>'),
+		};
+	});
+	const config = {
+		...base,
+		seeds: ["/one", "/two", "/ok.pdf"].map((p) => origin + p),
+	};
+	const result = await collect(config, job);
+	assert.deepEqual(result, inspect(job));
+	assert.equal(result.scope.maxRequests, 100);
+	assert.equal(result.discovery, "UNKNOWN");
+	assert.equal(result.acquisition, "PARTIAL");
+	assert.deepEqual(
+		result.sources.map((s) => [
+			s.coverage,
+			s.discovery,
+			s.acquisition,
+			s.evidence.length,
+		]),
+		[
+			["PARTIAL", "UNKNOWN", "PARTIAL", 2],
+			["PARTIAL", "COMPLETE", "PARTIAL", 1],
+			["COMPLETE", "COMPLETE", "COMPLETE", 0],
+		],
+	);
+	assert.ok(
+		result.sources[0].evidence.some(
+			(g) => g.stage === "discovery" && g.reason === "EMPTY_LISTING",
+		),
+	);
+	assert.ok(
+		result.sources[1].evidence.some(
+			(g) => g.stage === "acquisition" && g.reason === "HTTP_404",
+		),
+	);
+	assert.ok(!JSON.stringify(result).includes("hidden"));
+});
+test("the journal explains redirected refusals without exporting query values", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					status: 302,
+					headers: { Location: "https://outside.example/test?sig=hidden" },
+				},
+	);
+	const log = [];
+	for await (const event of events(base, job)) log.push(event);
+	assert.ok(!JSON.stringify(log).includes("hidden"));
+	const denied = log.find(
+		(e) => e.type === "admission" && e.decision === "refused",
+	);
+	assert.equal(denied.reason, "DENIED_URL");
+	assert.equal(denied.from, base.seeds[0]);
+	assert.equal(denied.redirectStatus, 302);
+	assert.equal(inspect(job).sources[0].coverage, "PARTIAL");
+	assert.equal(inspect(job).sources[0].state, "refused");
+});
+
+test("editing exported scope cannot change the running job", async (t) => {
+	const { job, requests } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: { body: '<a href="http://93.184.216.36/external.pdf">other</a>' },
+	);
+	for await (const event of events(base, job)) {
+		if (event.type === "start") {
+			event.scope.origins.push("http://93.184.216.36");
+			event.scope.documentOrigins.length = 0;
+		}
+	}
+	assert.equal(requests.length, 2);
+	assert.equal(inspect(job).edges[0].decision, "outside");
+});
+
+test("an incomplete baseline cannot authorize later withdrawal", async (t) => {
+	let baseline = true;
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url.endsWith("missing.pdf")) return { status: 404 };
+		if (url.endsWith(".pdf")) return { body: "%PDF-1.4" };
+		return {
+			body:
+				'<a href="/common.pdf">keep</a>' +
+				(baseline
+					? '<a href="/old.pdf">old</a><a href="/missing.pdf">gap</a>'
+					: ""),
+		};
+	});
+	assert.equal((await collect(base, job)).coverage, "PARTIAL");
+	baseline = false;
+	for (const run of ["one", "two"])
+		assert.equal((await collect(base, { ...job, run })).coverage, "COMPLETE");
+	const result = diff(job.store, job.run, "two");
+	assert.deepEqual(result.withdrawn, []);
+	assert.deepEqual(result.unobserved, [new URL("old.pdf", origin).href]);
+});
+test("a rejected redirect keeps its response status without retaining the invalid target", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: { status: 307, headers: { Location: "file:///hidden" } },
+	);
+	const log = [];
+	for await (const event of events(base, job)) log.push(event);
+	const last = log.filter((e) => e.type === "response").at(-1);
+	assert.equal(last.status, 307);
+	assert.equal(last.error, "DENIED_URL");
+	assert.equal(last.redirectDecision, "refused");
+	assert.ok(!JSON.stringify(log).includes("hidden"));
+});
+test("pruned references carry the exact limiting rule", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: { body: '<a href="/more">next</a>' },
+	);
+	const result = await collect({ ...base, maxDepth: 0 }, job);
+	assert.equal(result.edges[0].decision, "pruned");
+	assert.equal(result.edges[0].reason, "DEPTH_LIMIT");
 });

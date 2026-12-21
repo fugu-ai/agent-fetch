@@ -155,7 +155,12 @@ export async function streamFetch(
 							status,
 							address,
 						});
-						url = webUrl(response.headers.location, url);
+						try {
+							url = webUrl(response.headers.location, url);
+						} catch (error) {
+							if (error instanceof FetchError) error.redirectStatus = status;
+							throw error;
+						}
 						continue;
 					}
 					await transfer(response, info, bounds, sink, progress, signal);
@@ -173,7 +178,9 @@ export async function streamFetch(
 					relinquish();
 				}
 			}
-			throw new FetchError("TOO_MANY_REDIRECTS", "Too many redirects");
+			const error = new FetchError("TOO_MANY_REDIRECTS", "Too many redirects");
+			error.redirectStatus = redirectStatus;
+			throw error;
 		}
 
 		return await Promise.race([follow(), cancelled]);

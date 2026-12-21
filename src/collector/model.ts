@@ -9,9 +9,14 @@ export type Work = {
 	depth: number;
 	progress?: Edge["progress"];
 };
-export type Gap = { url: string; reason: string };
+export type Gap = {
+	url: string;
+	reason: string;
+	stage?: "discovery" | "acquisition";
+};
 export type Reference = Edge & {
 	parent: string;
+	reason?: string;
 	decision: "queued" | "duplicate" | "outside" | "pruned" | "candidate";
 };
 export type Artifact = {
@@ -27,6 +32,16 @@ export type Artifact = {
 };
 type Expansion = { edges: Reference[]; next: Work[] };
 export type Event =
+	| {
+			type: "admission";
+			url: string;
+			purpose: string;
+			hop: number;
+			from?: string;
+			redirectStatus?: number;
+			decision: "approved" | "refused" | "deferred";
+			reason?: string;
+	  }
 	| { type: "start"; version: 1; policy: Policy; map: boolean; next: Work[] }
 	| {
 			type: "request";
@@ -42,11 +57,12 @@ export type Event =
 			bytes: number;
 			status?: number;
 			error?: string;
+			redirectDecision?: "refused";
 			nextAt?: number;
 	  }
 	| ({ type: "discover"; url: string; gaps: Gap[] } & Expansion)
 	| { type: "acquired"; url: string; item: Artifact }
-	| { type: "gap"; url: string; reason: string }
+	| ({ type: "gap"; refused?: boolean } & Gap)
 	| {
 			type: "robots";
 			origin: string;
@@ -59,9 +75,17 @@ export type RecordEntry = { event: Event; elapsed: number; at: string };
 export class State {
 	readonly robots = new Map<string, Extract<Event, { type: "robots" }>>();
 	readonly roots: Work[] = [];
-	readonly outcomes = new Map<string, string>();
+	readonly outcomes = new Map<
+		string,
+		{
+			state: "candidate" | "acquired" | "discovered" | "failed" | "refused";
+			reason?: string;
+		}
+	>();
 	readonly queue = new Map<string, Work>();
-	readonly seen = new Set<string>();
+	readonly seen = new Map<string, Work>();
+	// Key by requested URL. The final URL after redirects is retained on the edge.
+	readonly children = new Map<string, string[]>();
 	readonly items: Artifact[] = [];
 	readonly edges: Reference[] = [];
 	readonly gaps: Gap[] = [];
@@ -127,23 +151,46 @@ export class State {
 		}
 		if (e.type === "stop") this.stopped = e.reason;
 		if (e.type === "acquired" || e.type === "gap" || e.type === "discover") {
-			if (this.active || !this.queue.delete(e.url))
+			if (this.active || !this.queue.has(e.url))
 				throw new Error("Invalid work transition");
-			this.outcomes.set(
-				e.url,
-				e.type === "gap"
-					? e.reason
-					: e.type === "discover"
-						? (e.gaps[0]?.reason ?? "discovered")
-						: "acquired",
-			);
+			if (
+				e.type === "acquired" &&
+				(this.map ||
+					e.item.url !== e.url ||
+					!validHash(e.item.hash) ||
+					!Number.isSafeInteger(e.item.bytes) ||
+					e.item.bytes <= 0 ||
+					e.item.bytes > this.policy.maxFileBytes ||
+					this.items.length >= this.policy.maxDocuments)
+			)
+				throw new Error("Invalid artifact");
+			this.queue.delete(e.url);
+			if (e.type === "gap")
+				this.outcomes.set(e.url, {
+					state: e.refused ? "refused" : "failed",
+					reason: e.reason,
+				});
+			else if (e.type === "discover")
+				this.outcomes.set(e.url, {
+					state: "discovered",
+					reason: primaryReason(e.gaps),
+				});
+			else this.outcomes.set(e.url, { state: "acquired" });
 			if (e.type === "acquired") {
-				if (e.item.url !== e.url || !validHash(e.item.hash))
-					throw new Error("Invalid artifact");
 				this.items.push(e.item);
 			}
-			if (e.type === "gap") this.gaps.push({ url: e.url, reason: e.reason });
+			if (e.type === "gap")
+				this.gaps.push({ url: e.url, reason: e.reason, stage: e.stage });
 			if (e.type === "discover") {
+				this.children.set(
+					e.url,
+					e.edges
+						.filter(
+							(edge) =>
+								edge.decision === "queued" || edge.decision === "duplicate",
+						)
+						.map((edge) => edge.url),
+				);
 				for (const edge of e.edges) this.edges.push(edge);
 				for (const gap of e.gaps) this.gaps.push(gap);
 			}
@@ -151,9 +198,9 @@ export class State {
 		if (e.type === "start" || e.type === "discover") {
 			for (const work of e.next) {
 				if (this.seen.has(work.url)) continue;
-				this.seen.add(work.url);
+				this.seen.set(work.url, work);
 				if (this.map && work.kind === "document") {
-					this.outcomes.set(work.url, "candidate");
+					this.outcomes.set(work.url, { state: "candidate" });
 					continue;
 				}
 				this.queue.set(work.url, work);
@@ -162,16 +209,101 @@ export class State {
 		}
 	}
 	get coverage(): Coverage {
-		if (
-			this.queue.size ||
-			this.stopped ||
-			this.gaps.some(
-				(g) => g.reason !== "EMPTY_FEED" && g.reason !== "EMPTY_LISTING",
-			)
-		)
-			return "PARTIAL";
-		return this.gaps.length ? "UNKNOWN" : "COMPLETE";
+		return this.queue.size || this.stopped ? "PARTIAL" : grade(this.gaps);
 	}
+}
+function uncertain(reason: string) {
+	return reason === "EMPTY_FEED" || reason === "EMPTY_LISTING";
+}
+function primaryReason(gaps: Gap[]) {
+	const reasons = gaps.map((g) => g.reason).sort();
+	return reasons.find((reason) => !uncertain(reason)) ?? reasons[0];
+}
+function outcome(s: State, url: string) {
+	const value = s.outcomes.get(url);
+	const state = value?.state ?? "pending";
+	return { state, outcome: value?.reason ?? state };
+}
+function grade(gaps: Gap[]): Coverage {
+	if (gaps.some((g) => !uncertain(g.reason))) return "PARTIAL";
+	return gaps.length ? "UNKNOWN" : "COMPLETE";
+}
+
+export function publicScope(policy: Policy) {
+	const { seeds, feeds, expectedSha256, ...limits } = policy;
+	return {
+		...limits,
+		origins: [...policy.origins],
+		documentOrigins: [...policy.documentOrigins],
+		seeds: seeds.map(publicUrl),
+		feeds: feeds.map(publicUrl),
+		expectedSha256: Object.fromEntries(
+			Object.entries(expectedSha256).map(([url, hash]) => [
+				publicUrl(url),
+				hash,
+			]),
+		),
+	};
+}
+
+function coverageReport(s: State) {
+	const problems = new Map<string, Map<string, Required<Gap>>>();
+	function add({ url, reason, stage }: Gap) {
+		let reasons = problems.get(url);
+		if (!reasons) {
+			reasons = new Map();
+			problems.set(url, reasons);
+		}
+		const phase =
+			stage ??
+			(s.seen.get(url)?.kind === "document" ? "acquisition" : "discovery");
+		reasons.set(`${phase}/${reason}`, {
+			url: publicUrl(url),
+			stage: phase,
+			reason,
+		});
+	}
+	for (const g of s.gaps) add(g);
+	for (const url of s.queue.keys())
+		add({ url, reason: s.stopped ?? "PENDING" });
+	function assess(urls: Iterable<string>) {
+		const evidence = [];
+		let acquired = 0,
+			pending = 0;
+		for (const url of urls) {
+			if (s.outcomes.get(url)?.state === "acquired") acquired++;
+			if (s.queue.has(url)) pending++;
+			const reasons = problems.get(url);
+			if (!reasons) continue;
+			for (const issue of reasons.values()) evidence.push(issue);
+		}
+		evidence.sort(
+			(a, b) => a.url.localeCompare(b.url) || a.reason.localeCompare(b.reason),
+		);
+		return {
+			coverage: grade(evidence),
+			discovery: grade(evidence.filter((g) => g.stage === "discovery")),
+			acquisition: s.map
+				? null
+				: grade(evidence.filter((g) => g.stage === "acquisition")),
+			acquired,
+			pending,
+			evidence,
+		};
+	}
+	const sources = s.roots.map((w) => {
+		// Follow duplicate references too, so every root sees shared failures.
+		const reachable = new Set([w.url]);
+		for (const parent of reachable)
+			for (const child of s.children.get(parent) ?? []) reachable.add(child);
+		return {
+			url: publicUrl(w.url),
+			kind: w.kind,
+			...outcome(s, w.url),
+			...assess(reachable),
+		};
+	});
+	return { ...assess(s.seen.keys()), sources };
 }
 export function validHash(hash: string) {
 	return /^[a-f0-9]{64}$/.test(hash);
@@ -206,6 +338,7 @@ export function displayEdge(e: Reference) {
 		kind: e.kind,
 		method: e.method,
 		decision: e.decision,
+		reason: e.reason,
 		text: label(e.text),
 		title: label(e.title),
 		heading: label(e.heading),
@@ -217,37 +350,42 @@ export function summary(run: string, s: State) {
 	return {
 		run,
 		mode: s.map ? "map" : "collect",
-		coverage: s.coverage,
+		scope: publicScope(s.policy),
+		...coverageReport(s),
 		startedAt: s.startedAt,
 		updatedAt: s.updatedAt,
 		requests: s.requests,
 		bytes: s.bytes,
 		elapsedMs: s.elapsed,
-		pending: s.queue.size,
+		reservedBytes: s.active?.limit ?? 0,
 		stoppedBy: s.stopped ?? null,
 		gaps: s.gaps.map((g) => ({ url: publicUrl(g.url), reason: g.reason })),
-		sources: s.roots.map((w) => ({
-			url: publicUrl(w.url),
-			kind: w.kind,
-			outcome: s.outcomes.get(w.url) ?? "pending",
-		})),
 		items: s.items.map(displayItem),
 		edges: s.edges.map((e) => ({
 			...displayEdge(e),
-			outcome:
-				s.outcomes.get(e.url) ?? (s.queue.has(e.url) ? "pending" : e.decision),
+			...(e.decision === "queued" || e.decision === "duplicate"
+				? outcome(s, e.url)
+				: { state: e.decision, outcome: e.decision }),
 		})),
 	};
 }
 export function displayEvent({ event: e, at, elapsed }: RecordEntry) {
 	const base = { at, elapsed };
 	switch (e.type) {
+		case "admission":
+			return {
+				...base,
+				...e,
+				url: publicUrl(e.url),
+				from: e.from && publicUrl(e.from),
+			};
 		case "start":
 			return {
 				...base,
 				type: e.type,
 				version: e.version,
 				map: e.map,
+				scope: publicScope(e.policy),
 				seeds: e.next.map((w) => publicUrl(w.url)),
 			};
 		case "acquired":

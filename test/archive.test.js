@@ -212,6 +212,10 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 				true,
 			);
 			assert.equal(second.coverage, "PARTIAL");
+			assert.equal(second.sources[0].discovery, "PARTIAL");
+			assert.equal(second.sources[0].acquisition, "PARTIAL");
+			assert.equal(second.sources[1].coverage, "COMPLETE");
+			assert.deepEqual(execute(["inspect", ...args("second")]).report, second);
 			const revised = new Map(pageOne).set(table, "year,count\n2024,9\n");
 			checkManifest(store, second, requests, revised, [
 				{ url: `${site}/older`, reason: "HTTP_503" },

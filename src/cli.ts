@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { once } from "node:events";
 import { defaultUserAgent } from "./index.js";
 import { normalize } from "./collector/config.js";
-import { displayEdge, publicUrl } from "./collector/model.js";
+import { displayEdge, publicScope, publicUrl } from "./collector/model.js";
 
 const usage = `agent-fetch — collect and verify web publications
 
@@ -134,18 +134,7 @@ async function main() {
 		}
 	}
 	const policy = plan(config);
-	if (command === "plan")
-		return print({
-			...policy,
-			expectedSha256: Object.fromEntries(
-				Object.entries(policy.expectedSha256).map(([key, value]) => [
-					publicUrl(key),
-					value,
-				]),
-			),
-			seeds: policy.seeds.map(publicUrl),
-			feeds: policy.feeds.map(publicUrl),
-		});
+	if (command === "plan") return print(publicScope(policy));
 	const controller = new AbortController();
 	process.once("SIGINT", () => {
 		process.exitCode = 130;
