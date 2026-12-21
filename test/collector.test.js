@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { plan, collect, inspect, verify, diff } from "@fugu-ai/agent-fetch/collector";
+import {
+	plan,
+	collect,
+	inspect,
+	verify,
+	diff,
+} from "@fugu-ai/agent-fetch/collector";
 
 const origin = "https://example.org";
 const config = { seeds: [origin], origins: [origin] };
@@ -51,7 +57,12 @@ test("pre-cancelled collection persists pending work without network or false co
 			"utf8",
 		).includes("secret"),
 	);
-	assert.equal(verify(job).ok, true);
+	const checked = verify(job);
+	assert.equal(checked.ok, true);
+	assert.equal(checked.coverage, "PARTIAL");
+	assert.equal(checked.pending, 1);
+	assert.equal(checked.verifiedComplete, false);
+	assert.equal(checked.checked, 0);
 	await assert.rejects(collect(settings, job), /exists/);
 	await assert.rejects(
 		collect({ ...settings, maxDepth: 1 }, { ...job, resume: true }),

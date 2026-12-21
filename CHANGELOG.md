@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Verification now reports coverage alongside integrity. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. Existing `ok` and default exit behavior are unchanged.
+
 ## 0.7.0
 
 - Opt in to direct MP4, ID3-tagged MP3 and WAV collection with `directMedia`. Existing configurations keep their stored policy identity. Enabled runs require a reader that understands the new policy to resume.

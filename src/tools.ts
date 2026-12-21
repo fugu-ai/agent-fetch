@@ -1,3 +1,4 @@
+import { verifySnapshot } from "./collector/verification.js";
 import { randomUUID } from "node:crypto";
 import { openSync, closeSync, readSync, fstatSync } from "node:fs";
 import {
@@ -11,7 +12,6 @@ import {
 	Journal,
 	blobPath,
 	checkJob,
-	intact,
 	matchesDigest,
 } from "./collector/store.js";
 
@@ -58,7 +58,7 @@ export const tools = [
 	),
 	tool(
 		"verify",
-		"Check the recorded size and digest of every original.",
+		"Check original integrity and collection coverage. Use verifiedComplete to require both.",
 		{ job: handle },
 		["job"],
 	),
@@ -246,9 +246,8 @@ export function collectionTools(job: Job, policy: Policy, signal: AbortSignal) {
 					await collect(policy, { ...job, resume: true, map: false, signal }),
 				);
 			if (name === "verify") {
-				let failed = 0;
-				for (const item of state.items) if (!intact(job.store, item)) failed++;
-				return { ok: failed === 0, checked: state.items.length, failed };
+				const { failed, ...result } = verifySnapshot(job.store, state);
+				return { ...result, failed: failed.length };
 			}
 			const report = summary(job.run, state);
 			view = {

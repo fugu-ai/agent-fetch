@@ -760,3 +760,32 @@ test("ID3v2.4 footer must match its header before the audio frame", async (t) =>
 	);
 	assert.equal(result.gaps[0].reason, "MEDIA_TYPE_MISMATCH");
 });
+
+test("a duplicate document requires an original regardless of link order", async (t) => {
+	const { verify } = await import("@fugu-ai/agent-fetch/collector");
+	const page = '<a href="/report">Page</a>';
+	const file = '<a download href="/report">Download</a>';
+	let listing, response;
+	const { job, requests } = harness(t, (url) => {
+		if (url.endsWith("/robots.txt")) return { status: 404 };
+		return { body: url === `${origin}/` ? listing : response };
+	});
+	for (const [run, links, body, complete] of [
+		["page-first", page + file + file, page, false],
+		["file-first", file + page, page, false],
+		["late-hint", page, file, false],
+		["actual-file", page + file, "%PDF-1.7", true],
+	]) {
+		listing = links;
+		response = body;
+		requests.length = 0;
+		const ref = { ...job, run };
+		const report = await collect(base, ref);
+		assert.equal(report.coverage, complete ? "COMPLETE" : "PARTIAL", run);
+		assert.equal(report.acquisition, report.coverage);
+		assert.equal(report.gaps.length, complete ? 0 : 1);
+		assert.equal(requests.filter((url) => url.endsWith("/report")).length, 1);
+		assert.deepEqual(inspect(ref), report);
+		assert.equal(verify(ref).verifiedComplete, complete);
+	}
+});

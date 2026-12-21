@@ -165,7 +165,12 @@ test("canonical URL aliases do not lock an interrupted job out of its own tools"
 	const ref = { job: (await call("collection", {})).job };
 	assert.equal((await call("collect", ref)).requests, 0);
 	assert.equal((await call("inspect", ref)).pending, 2);
-	assert.equal((await call("verify", ref)).ok, true);
+	const status = await call("verify", ref);
+	assert.equal(status.ok, true);
+	assert.equal(status.verifiedComplete, false);
+	assert.equal(status.pending, 2);
+	assert.equal(status.coverage, "PARTIAL");
+	assert.ok(!JSON.stringify(status).includes(origin));
 	assert.equal((await call("resume", ref)).pending, 2);
 	assert.equal(JSON.stringify(plan(policy)), JSON.stringify(policy));
 });

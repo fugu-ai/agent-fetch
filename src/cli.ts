@@ -18,7 +18,7 @@ const usage = `agent-fetch — collect and verify web publications
   agent-fetch list    [--store DIR]
   agent-fetch inspect --run NAME
   agent-fetch diff    --from OLD --to NEW
-  agent-fetch verify  --run NAME
+  agent-fetch verify  --run NAME [--require-complete]
 
 Use --url URL instead of --config for a single seed within one exact origin.
 Use --store DIR to select the archive (default .agent-fetch).
@@ -77,6 +77,7 @@ async function main() {
 			from: { type: "string" },
 			to: { type: "string" },
 			quiet: { type: "boolean", short: "q" },
+			"require-complete": { type: "boolean" },
 		},
 	});
 	if (values.version) return console.log(defaultUserAgent);
@@ -92,7 +93,7 @@ async function main() {
 		resume: ["store", "config", "url", "run", "quiet"],
 		diff: ["store", "from", "to"],
 		inspect: ["store", "run"],
-		verify: ["store", "run"],
+		verify: ["store", "run", "require-complete"],
 	};
 	if (
 		positionals.length !== 1 ||
@@ -120,7 +121,8 @@ async function main() {
 		return print(inspect({ store, run: required("run") }));
 	if (command === "verify") {
 		const result = verify({ store, run: required("run") });
-		if (!result.ok) process.exitCode = 1;
+		if (values["require-complete"] ? !result.verifiedComplete : !result.ok)
+			process.exitCode = 1;
 		return print(result);
 	}
 	let config: import("./collector/index.js").CollectionConfig;

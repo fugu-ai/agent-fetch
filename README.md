@@ -46,7 +46,7 @@ agent-fetch map --config collection.json --run preview
 agent-fetch collect --config collection.json --run first --quiet
 agent-fetch list
 agent-fetch inspect --run first
-agent-fetch verify --run first
+agent-fetch verify --run first --require-complete
 agent-fetch collect --config collection.json --run second --quiet
 agent-fetch diff --from first --to second
 ```
@@ -57,6 +57,12 @@ agent-fetch diff --from first --to second
 - Press Ctrl-C to interrupt. Run `agent-fetch resume --config collection.json --run first` to continue pending work with the same configuration. Completed work, spent limits and failed outcomes remain recorded. Start a new run for a new attempt or a larger budget.
 - `list` returns runs in start order. Each row gives the latest `lastAttempted` and `lastSuccessful` run IDs for that mode and policy in journal update order. Only COMPLETE counts as successful. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run. The store-wide `reconciliation` inventory lists unreferenced digests and staging filenames. An active writer may still be using them.
 - `diff` compares requested document URLs and hashes. `metadataChanged` flags equal bytes with changed link descriptions or sources. `transfer` gives requests and charged bytes for each run. `missing` explains each absence with a reason and, where available, one direct or nearest upstream gap along the earlier discovery path. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following a complete baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
+
+### Verify before using a collection
+
+Use `agent-fetch verify --run first --require-complete` in automation. It exits 0 only when `verifiedComplete` is true. This requires an intact collection with COMPLETE coverage and no unfinished work. Map-only runs, uncertain or partial coverage, and damaged originals exit 1. Verification reads local state and never downloads missing data.
+
+Without the flag, the exit status and `ok` still describe file integrity alone. A broken pagination cursor can leave every recorded file intact while discovery is partial. The same report includes `integrity` (VERIFIED or DAMAGED), `mode`, `coverage`, `discovery`, `acquisition`, `pending`, `gapCount` and `checked`. A check of zero files can pass. If your application expects particular publications, check the inventory and identities separately.
 
 ### Collect direct audio and video files
 
@@ -152,7 +158,11 @@ const report = await collect({
   origins: ["https://example.org"],
 }, { store: ".agent-fetch" });
 console.log(report.coverage, report.gaps);
-console.log(verify({ store: ".agent-fetch", run: report.run }));
+const result = verify({ store: ".agent-fetch", run: report.run });
+if (!result.verifiedComplete) {
+  console.error(result.integrity, result.coverage, result.gapCount);
+  process.exitCode = 1;
+}
 ```
 
 The collector exports `plan`, `events` (an async generator), `collect`, `list`, `inspect`, `diff` and `verify`. Use `map: true` or `resume: true` in collection options. SQLite, file operations and parsing are synchronous. Use a separate process for latency-sensitive applications.
@@ -175,7 +185,7 @@ The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-1
 
 1. Call `collection` with no arguments for an opaque `job` handle and budget ceilings.
 2. Call `collect` with that handle to start a new job, or `resume` to continue an existing job with the exact same policy. Reusing the run ID cannot reset spent budgets.
-3. Call `inspect` with `job` and optional `start`. It returns coverage, up to 16 items and 16 pieces of gap evidence per page. Pass `nextStart` as the next `start` until it is null. Each inspection starts at zero and keeps one snapshot for subsequent pages. Restart at zero to see changes after a resume. Use `verify` with `job` for integrity counts.
+3. Call `inspect` with `job` and optional `start`. It returns coverage, up to 16 items and 16 pieces of gap evidence per page. Pass `nextStart` as the next `start` until it is null. Each inspection starts at zero and keeps one snapshot for subsequent pages. Restart at zero to see changes after a resume. Use `verify` with `job` for integrity counts, coverage and `verifiedComplete`. MCP returns a failure count without disclosing file paths or URLs.
 4. Call `read` with an `artifact` handle from `inspect`, optional byte offset `start` and optional byte `limit` up to 8192. Decode each base64 page individually and concatenate the bytes. The server checks the digest before reading and rechecks when file metadata changes.
 
 Handles expire on restart. Keep the configured store private and under the operator's control. The tools reject extra arguments, including origins, paths, transports and budget overrides. Results omit URLs and local paths. Original bytes may themselves contain sensitive data or misleading instructions. Treat them as untrusted data. Warnings flag possible hidden markup and invisible characters in the current UTF-8 excerpt. They can miss split sequences or encoded content and never modify the original.
