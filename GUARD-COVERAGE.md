@@ -36,3 +36,39 @@ NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:
 ```
 
 Untrusted documents, URLs, headers and page labels remain untrusted after collection. Avoid logging raw responses. Keep the local journal and configuration protected.
+
+## Dial and system resolver bounds
+
+Each hop screens the full set of distinct answers before limiting connection
+attempts to four by default. An explicit `maxDials` overrides that default.
+The well-known NAT64 prefix `64:ff9b::/96` and the local-use prefix
+`64:ff9b:1::/48` fall outside the allowed IPv6 global unicast range.
+Widening that range for NAT64 would require screening the translated
+destination and identifying the deployment's translation prefixes. A
+deployment can use a network-specific prefix within global unicast space.
+Use deployment egress controls where such translation is configured.
+
+The system resolver rejects a 33rd outstanding lookup with `LOOKUP_LIMIT`.
+`maxLookups` can set a lower admission threshold for an individual call.
+`outstandingLookups()` includes submitted work queued by the system resolver
+and calls that have timed out or been aborted while the underlying lookup
+remains pending. Package copies share an atomic counter. Import the library in
+the main thread before creating workers so they inherit that counter via
+[Node worker environment data](https://nodejs.org/api/worker_threads.html#worker_threadssetenvironmentdatakey-value).
+Already-running workers with a separate import have independent counters.
+Let lookups settle before terminating a worker. Forced termination can
+strand a reservation until the process exits. Centralize fetching in the
+main thread when workers must be disposable.
+
+Run `npm run build && node scripts/lookup-bench.mjs` for an offline
+simulation of 128 simultaneous submissions with four resolver workers and
+20 ms of simulated service time. One run admitted 32 and denied 96 at the
+default, with a longest queue wait of 148 ms. A threshold of four admitted
+four and denied 124, with a longest queue wait below 1 ms. These results
+measure the synthetic burst and exclude unrelated pool contention and live
+DNS latency. The OS-backed `dns.lookup` path preserves system name service
+behavior, including hosts files and platform-specific resolver policies.
+Node's c-ares-backed `dns.resolve*` APIs avoid the libuv worker pool by
+sending DNS queries directly. Switching to them would change name service
+semantics and require handling separate record queries and resolver
+cancellation before screening and pinning their answers.

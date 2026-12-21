@@ -1,3 +1,4 @@
+import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import dns from "node:dns/promises";
 import net from "node:net";
 import {
@@ -105,14 +106,28 @@ function globalAddress(ip: string) {
 	);
 }
 
-let pending = 0;
-export const outstandingLookups = () => pending;
+const defaultMaxDials = 4;
+const maxSystemLookups = 32;
+// New worker threads inherit the same backing memory. Package copies reuse it too.
+const counterKey = "@fugu-ai/agent-fetch/lookup-count/v1";
+const inherited = getEnvironmentData(counterKey);
+const counter =
+	inherited instanceof Int32Array
+		? inherited
+		: new Int32Array(new SharedArrayBuffer(4));
+if (!inherited) setEnvironmentData(counterKey, counter);
 
-async function lookup(host: string, maxLookups?: number) {
-	if (maxLookups !== undefined && pending >= maxLookups) {
-		throw new FetchError("LOOKUP_LIMIT", "Too many outstanding lookups");
+/** Includes timed-out calls whose system resolver has yet to settle. */
+export const outstandingLookups = () => Atomics.load(counter, 0);
+
+async function lookup(host: string, maxLookups = maxSystemLookups) {
+	const limit = Math.min(maxLookups, maxSystemLookups);
+	for (;;) {
+		const count = outstandingLookups();
+		if (count >= limit)
+			throw new FetchError("LOOKUP_LIMIT", "Too many outstanding lookups");
+		if (Atomics.compareExchange(counter, 0, count, count + 1) === count) break;
 	}
-	pending++;
 	try {
 		const result = await dns.lookup(host, { all: true, verbatim: true });
 		return result.map((r) => r.address);
@@ -120,7 +135,7 @@ async function lookup(host: string, maxLookups?: number) {
 		throw new FetchError("DIAL_FAILED", "DNS lookup failed");
 	} finally {
 		// Timed-out system lookups still occupy a worker until the OS returns.
-		pending--;
+		Atomics.sub(counter, 0, 1);
 	}
 }
 
@@ -151,5 +166,5 @@ export async function resolveApproved(
 			"DENIED_ADDRESS",
 			"Missing or non-global address, or address denied by policy",
 		);
-	return approved.slice(0, options.maxDials);
+	return approved.slice(0, options.maxDials ?? defaultMaxDials);
 }
