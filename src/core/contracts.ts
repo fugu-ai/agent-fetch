@@ -44,6 +44,7 @@ export type TransportResponse = Readable & {
 export type FetchTransport = {
 	/** Supply preset request headers, omitting the default User-Agent unless set. */
 	browserHeaders?: boolean;
+	/** Report the supplied address. Only throw DIAL_FAILED when no GET could have been sent. */
 	connect(request: TransportRequest): Promise<{
 		response: TransportResponse;
 		address: string;

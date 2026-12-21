@@ -160,9 +160,8 @@ function proxyFailure(message: string) {
 		)
 	)
 		return new FetchError("TLS", "TLS verification failed");
-	if (/deadline exceeded|i\/o timeout|dial timeout/i.test(message))
-		return new FetchError("DIAL_FAILED", "Connection failed", "ETIMEDOUT");
-	return new FetchError("DIAL_FAILED", "Connection failed");
+	// A proxy diagnostic cannot prove that the upstream GET was never sent.
+	return new FetchError("TRANSPORT", "Transport failed");
 }
 
 /** Use httpcloak as the HTTPS transport for a single admitted hop. */
@@ -174,6 +173,7 @@ export function httpcloakTransport(
 		browserHeaders: true,
 		async connect(request) {
 			const module = await load();
+			request.signal.throwIfAborted();
 			if (request.url.protocol !== "https:")
 				throw new FetchError(
 					"PROTOCOL",
@@ -230,43 +230,9 @@ export function httpcloakTransport(
 					...request.headers,
 					"X-HTTPCloak-Session": id,
 				};
-				const dial = new AbortController();
-				const forwardAbort = () => dial.abort(request.signal.reason);
-				if (request.signal.aborted) forwardAbort();
-				else
-					request.signal.addEventListener("abort", forwardAbort, {
-						once: true,
-					});
-				let dialExpired = false;
-				const timer = setTimeout(() => {
-					dialExpired = true;
-					dial.abort(new FetchError("DIAL_FAILED", "Connection failed"));
-				}, request.dialTimeoutMs);
-				try {
-					response = await connectProxy(
-						request.url,
-						proxy.port,
-						headers,
-						dial.signal,
-					);
-				} catch (error) {
-					if (request.signal.aborted)
-						throw (
-							request.signal.reason ??
-							new FetchError("ABORTED", "Fetch aborted")
-						);
-					if (dialExpired)
-						throw new FetchError(
-							"DIAL_FAILED",
-							"Connection failed",
-							"ETIMEDOUT",
-						);
-					if (error instanceof FetchError) throw error;
-					throw new FetchError("DIAL_FAILED", "Connection failed");
-				} finally {
-					clearTimeout(timer);
-					request.signal.removeEventListener("abort", forwardAbort);
-				}
+				// The proxy reports response headers, not the upstream TCP handshake.
+				// Use the fetch deadline and never retry an ambiguous timeout.
+				response = await connectProxy(request.url, proxy.port, headers, request.signal);
 				response.once("close", cleanup);
 				if (response.statusCode === 502) {
 					const prefix = await peek(response, 2048, request.signal);

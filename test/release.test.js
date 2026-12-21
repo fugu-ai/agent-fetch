@@ -11,6 +11,7 @@ test("release evidence accounts for every suite and distinguishes opt-in checks"
 	assert.equal(report.ok, true);
 	const commands = report.checks.flatMap((check) => check.command);
 	assert.ok(commands.includes("AGENT_FETCH_TLS_TEST=1"));
+	assert.ok(commands.includes("scripts/compatibility.mjs"));
 	assert.deepEqual(
 		commands.filter((arg) => arg.endsWith(".test.js")).sort(),
 		readdirSync(new URL(".", import.meta.url))
@@ -58,7 +59,7 @@ test("a failed build prevents testing stale files and keeps command output priva
 });
 
 test("failed or unavailable checks fail the requested release", () => {
-	for (const name of ["bash", "test:docker"]) {
+	for (const name of ["bash", "test:docker", "scripts/compatibility.mjs"]) {
 		const report = verifyRelease(
 			(command, args) =>
 				[command, ...args].includes(name) ? { status: null } : success(),
