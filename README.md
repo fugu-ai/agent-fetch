@@ -194,4 +194,16 @@ Handles expire on restart. Keep the configured store private and under the opera
 
 Run `npm run verify` for type checking, lint, the offline archive fixture, regression tests and a clean package installation. `npm run test:tls` additionally needs OpenSSL and permission to bind loopback. See [tested guarantees and deployment limits](GUARD-COVERAGE.md).
 
+### Release evidence
+
+After installing the development dependencies, run this from a Git checkout with Bash, OpenSSL and loopback access.
+
+```sh
+npm run --silent verify:release > ../release-checks.json
+```
+
+The JSON records the revision, working tree status, runtime and the command and exit status for each workflow. Save it outside the checkout so creating the file does not mark the tree dirty. The installed CLI suite includes MCP and recovery. The installation check covers package contents, offline installation, public imports and TypeScript consumers. Rerun a failed command locally for diagnostics. The report omits child output, absolute paths and timings.
+
+A failed required workflow or missing revision metadata makes the command exit 1. A build failure skips checks that need fresh output. Conversion is skipped by default. After [preparing the local converter image and test dependencies](extras/conversion/README.md), use `npm run --silent verify:release -- --conversion` to require it.
+
 [MITNC-1.0](LICENSE)
