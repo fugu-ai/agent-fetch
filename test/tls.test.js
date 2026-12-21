@@ -9,13 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { allowOrigins, safeFetch } from "@fugu-ai/agent-fetch";
+import { httpcloakTransport } from "@fugu-ai/agent-fetch/httpcloak";
 
 const host = "archive.example.org";
 const ip = "93.184.216.34";
 
-test("TLS authenticates the original hostname while dialing the approved IP", {
-	skip: process.env.AGENT_FETCH_TLS_TEST !== "1",
-}, async (t) => {
+function selfSigned(t, name) {
 	const dir = mkdtempSync(join(tmpdir(), "agent-fetch-tls-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	execFileSync(
@@ -32,9 +31,9 @@ test("TLS authenticates the original hostname while dialing the approved IP", {
 			"-pkeyopt",
 			"ec_paramgen_curve:prime256v1",
 			"-subj",
-			`/CN=${host}`,
+			`/CN=${name}`,
 			"-addext",
-			`subjectAltName=DNS:${host}`,
+			`subjectAltName=DNS:${name}`,
 			"-keyout",
 			"key.pem",
 			"-out",
@@ -42,8 +41,16 @@ test("TLS authenticates the original hostname while dialing the approved IP", {
 		],
 		{ cwd: dir, stdio: "pipe" },
 	);
-	const cert = readFileSync(join(dir, "cert.pem"));
-	const key = readFileSync(join(dir, "key.pem"));
+	return {
+		cert: readFileSync(join(dir, "cert.pem")),
+		key: readFileSync(join(dir, "key.pem")),
+	};
+}
+
+test("TLS authenticates the original hostname while dialing the approved IP", {
+	skip: process.env.AGENT_FETCH_TLS_TEST !== "1",
+}, async (t) => {
+	const { cert, key } = selfSigned(t, host);
 	const requests = [];
 	const server = https.createServer({ key, cert }, (req, res) => {
 		requests.push([req.socket.servername, req.headers.host]);
@@ -79,4 +86,39 @@ test("TLS authenticates the original hostname while dialing the approved IP", {
 	await assert.rejects(safeFetch(origin, { allow }), { code: "TLS" });
 	assert.deepEqual(names, [host, "wrong.example.org", host]);
 	assert.deepEqual(requests, [[host, host]]);
+});
+
+test("httpcloak transport verifies the origin certificate and redacts failures", {
+	skip: process.env.AGENT_FETCH_TLS_TEST !== "1",
+}, async (t) => {
+	const { cert, key } = selfSigned(t, host);
+	const server = https.createServer({ key, cert }, (_req, res) => {
+		res.end("ok");
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => new Promise((resolve) => server.close(resolve)));
+	const port = server.address().port;
+	const transport = httpcloakTransport({
+		preset: "chrome-latest",
+		httpVersion: "h1",
+	});
+	await assert.rejects(
+		transport.connect({
+			url: new URL(`https://${host}:${port}/`),
+			address: "127.0.0.1",
+			headers: { Host: `${host}:${port}`, "Accept-Encoding": "identity" },
+			signal: new AbortController().signal,
+			expires: performance.now() + 5000,
+			dialTimeoutMs: 4000,
+			timeoutMs: 5000,
+		}),
+		(error) => {
+			assert.equal(error.code, "TLS");
+			for (const value of [host, "127.0.0.1"])
+				assert.ok(!error.message.includes(value));
+			assert.ok(!JSON.stringify(error).includes(host));
+			return true;
+		},
+	);
 });

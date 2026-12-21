@@ -1,6 +1,6 @@
 # agent-fetch
 
-Collect original web documents, keep their discovery history and compare snapshots from the command line or Node.js. A small standalone HTTP client enforces your URL policy at every hop. No runtime packages, background services or browser installation.
+Collect original web documents, keep their discovery history and compare snapshots from the command line or Node.js. A small standalone HTTP client enforces your URL policy at every hop. There are no runtime packages by default, no required background services and no browser installation. An optional transport can add browser TLS fingerprints.
 
 ## Try it locally
 
@@ -82,7 +82,7 @@ The report includes the effective `scope`, observation window (`startedAt` throu
 - `evidence` lists the URL, stage and reason for each distinct gap or pending task. A shared download can affect several sources. The run counts each acquired URL once. An edge keeps its original decision and its current state, including the reason for pruning.
 - The JSON Lines history includes hop admission decisions, redirect status and redacted addresses of requested resources. An invalid target can be refused before admission. In that case the response records the refusal and omits the target.
 
-If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. For rejected responses, `evidence` can include format `conflicts` and a `gate` of challenge, consent, login, declaration, registration, paywall or uncertain. Detection uses HTTP signals and selected form or modal structures in the first 8 KiB. It can miss dynamic gates or mistake a sign-in form for a restriction. No cookies, login, challenge solving or form submission.
+If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. For rejected responses, `evidence` can include format `conflicts` and a `gate` of challenge, consent, login, declaration, registration, paywall or uncertain. Detection uses HTTP signals and selected form or modal structures in the first 8 KiB. It can miss dynamic gates or mistake a sign-in form for a restriction.
 
 ### Scope and limits
 
@@ -108,6 +108,37 @@ If a listing refuses access while an independently configured feed succeeds, the
 Only explicitly configured origins are eligible. Subdomains and separate tenants stay separate. After eight similar paths the serial scheduler alternates repetitive work with other queued paths. It preserves literal categories, years and request queries. Extractors cap raw entries at 20,000 per pass before scope filtering. Look for `ENTRY_LIMIT`, `EDGE_LIMIT` and `EXCLUDED_EDGE_LIMIT` in the report.
 
 The collector loads robots through the same client, applies the original authority's rules, caches within the job for 24 hours, and observes crawl delays and retry instructions. Long waits may leave pending work for resume. It makes at most four dial attempts per hop. A page of unknown type may be staged up to the larger of the file and page limits, then checked against the detected type. Payload accounting excludes protocol overhead. A crash with a live reservation charges its full byte allowance once.
+
+### Optional browser fingerprints with httpcloak
+
+Install the optional [httpcloak](https://github.com/sardanioss/httpcloak) package to use its browser TLS, HTTP/2 and HTTP/3 fingerprints for HTTPS requests. The default transport does not load it.
+
+```sh
+npm install httpcloak
+```
+
+For the library, pass the transport explicitly:
+
+```js
+import { httpcloakTransport } from "@fugu-ai/agent-fetch/httpcloak";
+
+const page = await safeFetch("https://example.org/", {
+  allow,
+  transport: httpcloakTransport({ preset: "chrome-latest", httpVersion: "auto" }),
+});
+```
+
+For the collector, add `httpcloak` to the configuration. `true` selects `chrome-latest` with automatic protocol selection. An object accepts `preset`, `httpVersion` (`auto`, `h1`, `h2` or `h3`) and `tlsOnly`. The option becomes part of the stored policy, so resume and comparison require the same setting.
+
+```json
+{
+  "origins": ["https://example.org"],
+  "seeds": ["https://example.org/archive/"],
+  "httpcloak": { "preset": "chrome-latest", "httpVersion": "auto" }
+}
+```
+
+The core still applies admission, robots rules, redirects, DNS screening and byte limits on every hop. The approved address is pinned through httpcloak's `connectTo` setting, while the original hostname stays in Host and SNI. Plain HTTP hops use the built-in direct transport. httpcloak does not follow redirects or retry inside the request; cookies, conditional caching and ECH are disabled, certificate verification stays enabled, and no proxy setting is accepted. Each HTTPS hop uses a short-lived loopback proxy with its own session and closes it when the response ends or is aborted. The httpcloak preset supplies request headers on HTTPS; set `userAgent` to override the browser identifier, or use `tlsOnly` to keep only its TLS fingerprint. Missing or unsupported httpcloak installations fail with `FetchError.code` `TRANSPORT`. httpcloak's loopback proxy decompresses response bodies, so size limits apply to the delivered bytes and compressed `Content-Encoding` is not exposed to the core.
 
 ### Local data
 
@@ -152,7 +183,8 @@ The client returns HTTP errors as responses. Validate status and content before 
 - One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. The default `maxDials` is four per hop after screening all answers. At 32 outstanding OS lookups, new lookups fail with `LOOKUP_LIMIT`. Set `maxLookups` to impose a lower threshold. `outstandingLookups()` includes timed-out OS calls until they settle. Import the package before starting worker threads to share that count. Workers started earlier have their own counters. Forced worker termination during a lookup can strand a slot. See [resolver tradeoffs](GUARD-COVERAGE.md).
 - Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
 - One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.
-- The default identifier is `agent-fetch/<version>`. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
+- `transport` replaces the single-hop network caller while admission, DNS screening, redirects, deadlines and byte limits remain in the core. Use it with `httpcloakTransport` or a custom implementation.
+- The default identifier is `agent-fetch/<version>` on the default transport. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
 
 ```js
 import { collect, verify } from "@fugu-ai/agent-fetch/collector";

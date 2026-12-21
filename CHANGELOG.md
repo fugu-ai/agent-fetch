@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an optional httpcloak transport for browser TLS/HTTP2/HTTP3 fingerprints. Install the optional `httpcloak` peer, use `httpcloakTransport()` from `@fugu-ai/agent-fetch/httpcloak` or set `httpcloak` in a collection configuration. HTTPS hops use httpcloak while the core keeps admission, DNS pinning, redirects, deadlines and byte limits; plain HTTP stays direct. Missing installations report `FetchError.code` `TRANSPORT`.
 - Verification now reports coverage alongside integrity. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. Existing `ok` and default exit behavior are unchanged.
 
 ## 0.7.0

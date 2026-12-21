@@ -1,7 +1,11 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { FetchError } from "./contracts.js";
+import {
+	FetchError,
+	type FetchTransport,
+	type TransportHeaders,
+} from "./contracts.js";
 
 // Only a failed TCP dial can advance to another IP. Never replay a sent GET.
 const dialErrors = new Set([
@@ -126,4 +130,97 @@ export async function connect(
 		if (left === 1) throw response;
 	}
 	throw new FetchError("DIAL_FAILED", "No approved address");
+}
+
+export async function connectTransport(
+	transport: FetchTransport,
+	url: URL,
+	addresses: string[],
+	headers: TransportHeaders,
+	signal: AbortSignal,
+	expires: number,
+) {
+	for (const [index, address] of addresses.entries()) {
+		signal.throwIfAborted();
+		const remaining = expires - performance.now();
+		if (remaining <= 0) throw new FetchError("TIMEOUT", "Fetch timed out");
+		const left = addresses.length - index;
+		try {
+			const result = await transport.connect({
+				url,
+				address,
+				headers,
+				signal,
+				expires,
+				dialTimeoutMs:
+					left > 1 ? Math.ceil(remaining / left) : Math.ceil(remaining),
+				timeoutMs: Math.ceil(remaining),
+			});
+			if (
+				!result ||
+				typeof result.address !== "string" ||
+				!result.response ||
+				typeof result.response.pipe !== "function"
+			)
+				throw new FetchError("PROTOCOL", "Invalid transport response");
+			return result;
+		} catch (error) {
+			if (signal.aborted) throw error;
+			if (
+				left === 1 ||
+				!(error instanceof FetchError) ||
+				error.code !== "DIAL_FAILED"
+			) {
+				if (error instanceof FetchError) throw error;
+				throw new FetchError("DIAL_FAILED", "Connection failed");
+			}
+		}
+	}
+	throw new FetchError("DIAL_FAILED", "No approved address");
+}
+
+/** Send one absolute-form HTTP request to a loopback proxy and return its response stream. */
+export function connectProxy(
+	url: URL,
+	port: number,
+	headers: TransportHeaders,
+	signal: AbortSignal,
+) {
+	return new Promise<http.IncomingMessage>((resolve, reject) => {
+		const req = http.get(
+			{
+				hostname: "127.0.0.1",
+				port,
+				path: url.href,
+				insecureHTTPParser: false,
+				maxHeaderSize: http.maxHeaderSize,
+				headers,
+				agent: false,
+				signal,
+			},
+			(res) => {
+				res.on("error", reject);
+				resolve(res);
+			},
+		);
+		req.on("error", (error: NodeJS.ErrnoException) => {
+			if (signal.aborted) {
+				reject(
+					signal.reason ?? new FetchError("ABORTED", "Fetch aborted"),
+				);
+				return;
+			}
+			reject(
+				new FetchError(
+					"PROTOCOL",
+					"HTTP request failed",
+					error.code?.startsWith("HPE_") ? error.code : undefined,
+				),
+			);
+		});
+		req.on("upgrade", (_response, socket) => {
+			socket.destroy();
+			reject(new FetchError("PROTOCOL", "Protocol upgrade refused"));
+		});
+	});
 }

@@ -1,3 +1,4 @@
+import type { HttpCloakOptions } from "../core/contracts.js";
 import { allowOrigins, webUrl } from "../core/policy.js";
 
 import { validHash } from "./model.js";
@@ -25,9 +26,12 @@ export type CollectionConfig = Partial<typeof limits> & {
 	directMedia?: boolean;
 	expectedSha256?: Record<string, string>;
 	robotsUnavailable?: "allow" | "deny";
+	httpcloak?: boolean | HttpCloakOptions;
 };
-export type Policy = Required<Omit<CollectionConfig, "directMedia">> & {
+export type HttpCloakPolicy = Required<HttpCloakOptions>;
+export type Policy = Required<Omit<CollectionConfig, "directMedia" | "httpcloak">> & {
 	directMedia?: true;
+	httpcloak?: HttpCloakPolicy;
 };
 export function normalize(input: string) {
 	return webUrl(input).href;
@@ -46,6 +50,7 @@ export function plan(config: CollectionConfig): Policy {
 		"directMedia",
 		"expectedSha256",
 		"robotsUnavailable",
+		"httpcloak",
 	]);
 	for (const key of Object.keys(config))
 		if (!keys.has(key)) throw new Error(`Unknown configuration option: ${key}`);
@@ -116,6 +121,33 @@ export function plan(config: CollectionConfig): Policy {
 			throw new Error("Invalid or duplicate expected SHA-256");
 		expectedSha256[key] = digest;
 	}
+	let httpcloak: HttpCloakPolicy | undefined;
+	if (config.httpcloak !== undefined && config.httpcloak !== false) {
+		if (config.httpcloak === true)
+			httpcloak = {
+				preset: "chrome-latest",
+				httpVersion: "auto",
+				tlsOnly: false,
+			};
+		else {
+			const value = config.httpcloak;
+			if (!value || typeof value !== "object" || Array.isArray(value))
+				throw new Error("Invalid httpcloak options");
+			for (const key of Object.keys(value))
+				if (!["preset", "httpVersion", "tlsOnly"].includes(key))
+					throw new Error(`Unknown httpcloak option: ${key}`);
+			const preset = value.preset ?? "chrome-latest";
+			const httpVersion = value.httpVersion ?? "auto";
+			const tlsOnly = value.tlsOnly ?? false;
+			if (typeof preset !== "string" || !preset.trim())
+				throw new Error("Invalid httpcloak preset");
+			if (!["auto", "h1", "h2", "h3"].includes(httpVersion))
+				throw new Error("Invalid httpcloak httpVersion");
+			if (typeof tlsOnly !== "boolean")
+				throw new Error("Invalid httpcloak tlsOnly");
+			httpcloak = { preset, httpVersion, tlsOnly };
+		}
+	}
 	const seeds = sources("seeds"),
 		feeds = sources("feeds");
 	const feedSet = new Set(feeds);
@@ -134,6 +166,7 @@ export function plan(config: CollectionConfig): Policy {
 		embedded,
 		// Keep existing journal policy identities unchanged when disabled.
 		...(directMedia && { directMedia }),
+		...(httpcloak && { httpcloak }),
 		robotsUnavailable,
 	});
 }
