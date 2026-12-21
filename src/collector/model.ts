@@ -95,6 +95,7 @@ export class State {
 	readonly items: Artifact[] = [];
 	readonly edges: Reference[] = [];
 	readonly gaps: Gap[] = [];
+	private readonly documentHints = new Set<string>();
 	readonly nextAt = new Map<string, number>();
 	requests = 0;
 	bytes = 0;
@@ -215,6 +216,13 @@ export class State {
 					conflicts: e.conflicts,
 				});
 			if (e.type === "discover") {
+				// A deduplicated download may arrive before or after a page was processed.
+				if (this.documentHints.has(e.url))
+					this.gaps.push({
+						url: e.url,
+						stage: "acquisition",
+						reason: "EXPECTED_DOCUMENT",
+					});
 				this.children.set(
 					e.url,
 					e.edges
@@ -226,6 +234,25 @@ export class State {
 				);
 				for (const edge of e.edges) {
 					this.edges.push(edge);
+					if (
+						!this.map &&
+						edge.kind === "document" &&
+						edge.decision === "duplicate"
+					) {
+						const url =
+							edge.url === edge.parent && !this.seen.has(edge.url)
+								? e.url
+								: edge.url;
+						if (!this.documentHints.has(url)) {
+							this.documentHints.add(url);
+							if (this.outcomes.get(url)?.state === "discovered")
+								this.gaps.push({
+									url,
+									stage: "acquisition",
+									reason: "EXPECTED_DOCUMENT",
+								});
+						}
+					}
 					if (edge.decision === "outside") this.excludedEdges++;
 				}
 				for (const gap of e.gaps) this.gaps.push(gap);
