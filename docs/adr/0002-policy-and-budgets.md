@@ -50,7 +50,7 @@ The internal [operator policy parser](../../src/collector/operator.ts) validates
 }
 ```
 
-Limits at the top level constrain a resource or a run. Omit either aggregate limit for unlimited use of that dimension. Zero prohibits spending it. An omitted origin entry under `paths` imposes no additional prefix restriction on that admitted origin. An empty array permits no targets there. The dedicated rules lookup can request only the exact `/robots.txt` URL on an admitted origin, including after redirects.
+Limits at the top level constrain a resource or a run. Omit either aggregate limit for unlimited use of that dimension. Zero prohibits spending it. An omitted origin entry under `paths` imposes no additional prefix restriction on that admitted origin. An empty array permits no targets there. Only the dedicated rules lookup may request the exact `/robots.txt` URL on an admitted origin outside its path prefixes. Redirects to any other URL must stay on the original rules origin and satisfy its path policy at every hop. The resulting rules apply to the original origin.
 
 The store path resolves at policy creation. A dedicated agent store records the snapshot inside the encrypted run start event. A locked writer cannot append to it. The [aggregate calculation](../../src/collector/aggregate.ts) replays journal history when a run opens or a balance is requested. This makes startup cost proportional to history. Live reservations use the current run state and the totals for all other runs. A concurrent reader reports reserved bytes without settling them. Only a writer can settle an interruption.
 

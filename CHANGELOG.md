@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Agent-mode MCP now follows same-origin robots redirects to paths allowed by the operator. Each hop counts against the request budget.
+
 ## 0.9.0
 
 - Start an opt-in local MCP server with `agent-fetch mcp --policy operator.json`. The operator sets destinations, retention, disclosure and limits. A trusted client can fetch one URL or collect from approved seeds.
