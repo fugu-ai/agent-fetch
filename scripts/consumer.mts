@@ -1,0 +1,23 @@
+import { allowOrigins, safeFetch, streamFetch } from "agent-fetch";
+import { collect, events, type CollectionConfig } from "agent-fetch/collector";
+import { extractLinks } from "agent-fetch/extraction";
+import type { Writable } from "node:stream";
+
+const origin = "https://example.org";
+const config: CollectionConfig = { seeds: [origin], origins: [origin] };
+const options = { store: ".agent-fetch" };
+const allow = allowOrigins(config.origins);
+
+export async function exercise(sink: Writable) {
+	const page = await safeFetch(origin, { allow });
+	const refs = extractLinks(page.body.toString(), page.url);
+	const meta = await streamFetch(origin, sink, { allow });
+	for await (const e of events(config, options)) {
+		if (e.type === "acquired") console.log(e.item.hash);
+		if (e.type === "discover") console.log(e.edges.length);
+		if (e.type === "stop") console.log(e.reason);
+	}
+	const report = await collect(config, options);
+	const coverage: "COMPLETE" | "PARTIAL" | "UNKNOWN" = report.coverage;
+	return { coverage, refs, bytes: meta.bytes };
+}

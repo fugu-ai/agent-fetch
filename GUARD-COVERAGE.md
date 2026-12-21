@@ -12,3 +12,19 @@ Run `npm test` to reproduce the [checks](test/fetch.test.js). Test names below a
 | Redirects | “Every hop requires permission”, “relative redirect”, “bound redirect chains” and “HTTP redirect requires separate permission” verify a fresh decision before lookup, fresh address checks and a five-redirect cap. The predicate controls HTTPS-to-HTTP transitions. Use only HTTPS origins to require HTTPS throughout. |
 | Responses | “Chunked payload cap” checks exact size, one excess byte and trailers. The body budget measures payload bytes. Trailers are excluded from the returned headers and body. “Runtime header byte limit” exercises Node's parser limit separately. A caller-set header count ceiling and rejection based on field count are outside this API. The library leaves count handling to Node. “Periodic body progress” advances a test clock across a redirect and multiple body chunks to verify a single deadline. |
 | TLS | “Only the checked IP”, “same canonical hostname” and the fallback tests verify literal destination, original DNS hostname for SNI, certificate verification enabled, and no retry on a simulated certificate error. IP literals omit the DNS SNI name. Real handshakes, trust stores and certificate name matching by the TLS implementation are outside these in-memory tests. |
+
+## Changes in 0.3.0
+
+The table above records the original review. The newer tests below extend that evidence. They do not constitute a new independent audit.
+
+- [Core conformance](test/fetch.test.js) covers local-only names, Azure WireServer, address predicates, explicit request settings, dial and lookup limits, pre-hop admission and release, typed cancellation, redirect history, first-hop validators, encoding limits and early rejection of oversized declared bodies. The client requests identity by default and refuses other encodings unless opted in. The OS can continue a lookup after cancellation.
+- [Streaming](test/core-stream.test.js) feeds 500 MiB from an in-memory socket into a slow sink and checks peak process memory growth and outstanding payload. HTTP payload bytes exclude headers, trailers, TCP overhead and bytes rejected by the parser. Buffer mode also needs memory for concatenation. Callers control their own sinks and subsequent processing.
+- [Local TLS](test/tls.test.js) runs separately with `npm run test:tls`. It maps the dial to a temporary loopback server and tests actual TLS with matching, wrong-name and untrusted certificates. It does not exercise public DNS, the deployment trust store or real external routes.
+- [Scheduler checks](test/scheduler.test.js) exercise per-origin robots rules, redirect admission, independent sources, Retry-After, quotas and cancellation. [Boundary tests](test/boundaries.test.js) check extraction imports and common network APIs. This source check catches accidental coupling and does not sandbox untrusted code.
+- [Installed CLI](test/archive.test.js) tests synthetic snapshots and process kills. [State and storage tests](test/invariants.test.js) cover log replay, writer exclusion, reader snapshots and publishing failures.
+
+## Deployment assumptions
+
+Run trusted policy callbacks, use a dedicated local archive directory, and constrain network access at deployment. A public IP can route to an internal service. URL checks cannot establish who owns a host or what a service will do. For shared origins, restrict paths with a positive allow predicate in the standalone core. The collector accepts whole origins only.
+
+The transport supplies a direct connection with an explicit literal destination. It has no application proxy configuration. Do not rely on proxy environment variables to enforce network policy. Untrusted documents, URLs, headers and page labels remain untrusted after collection. Avoid logging raw responses. Keep the local journal and configuration protected.

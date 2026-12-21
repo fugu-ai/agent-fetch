@@ -1,0 +1,124 @@
+import { allowOrigins, webUrl } from "../core/policy.js";
+
+import { validHash } from "./model.js";
+const limits = {
+	maxRequests: 100,
+	maxBytes: 128 * 1024 * 1024,
+	maxFileBytes: 32 * 1024 * 1024,
+	maxPageBytes: 4 * 1024 * 1024,
+	maxDocuments: 100,
+	maxEdges: 10000,
+	maxDepth: 3,
+	delayMs: 500,
+	timeoutMs: 300000,
+	requestTimeoutMs: 30000,
+	maxSitemaps: 16,
+	maxSitemapDepth: 3,
+};
+export type CollectionConfig = Partial<typeof limits> & {
+	seeds: string[];
+	origins: string[];
+	documentOrigins?: string[];
+	feeds?: string[];
+	sitemap?: "skip" | "include" | "only";
+	embedded?: boolean;
+	expectedSha256?: Record<string, string>;
+	robotsUnavailable?: "allow" | "deny";
+};
+export type Policy = Required<CollectionConfig>;
+export function normalize(input: string) {
+	return webUrl(input).href;
+}
+export function plan(config: CollectionConfig): Policy {
+	if (!config || typeof config !== "object")
+		throw new Error("Expected a collection configuration");
+	const keys = new Set([
+		...Object.keys(limits),
+		"seeds",
+		"origins",
+		"documentOrigins",
+		"feeds",
+		"sitemap",
+		"embedded",
+		"expectedSha256",
+		"robotsUnavailable",
+	]);
+	for (const key of Object.keys(config))
+		if (!keys.has(key)) throw new Error(`Unknown configuration option: ${key}`);
+	function list(
+		key: "origins" | "seeds" | "documentOrigins" | "feeds",
+		optional = false,
+	) {
+		const value = config[key];
+		if (optional && value === undefined) return [];
+		if (
+			!Array.isArray(value) ||
+			(!optional && !value.length) ||
+			value.some((s) => typeof s !== "string" || !s.trim())
+		)
+			throw new Error(`Expected URL array for ${key}`);
+		return [...new Set(value)];
+	}
+	const origins = list("origins"),
+		documents = list("documentOrigins", true);
+	const allowed = allowOrigins(origins);
+	allowOrigins(documents);
+	function sources(key: "seeds" | "feeds") {
+		return list(key, key === "feeds").map((input) => {
+			const url = normalize(input);
+			if (!allowed(new URL(url)))
+				throw new Error(`${key} must be within origins`);
+			return url;
+		});
+	}
+	const numeric = { ...limits };
+	for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
+		const n = config[key] === undefined ? limits[key] : config[key];
+		if (
+			!Number.isSafeInteger(n) ||
+			n < (["delayMs", "maxDepth", "maxSitemapDepth"].includes(key) ? 0 : 1) ||
+			(["timeoutMs", "delayMs", "requestTimeoutMs", "maxPageBytes"].includes(
+				key,
+			) &&
+				n > 2147483647)
+		)
+			throw new Error(`Invalid ${key}`);
+		numeric[key] = n;
+	}
+	const {
+		sitemap = "skip",
+		embedded = false,
+		robotsUnavailable = "allow",
+	} = config;
+	if (
+		!["skip", "include", "only"].includes(sitemap) ||
+		typeof embedded !== "boolean" ||
+		!["allow", "deny"].includes(robotsUnavailable)
+	)
+		throw new Error("Invalid discovery options");
+	const pins = config.expectedSha256 === undefined ? {} : config.expectedSha256;
+	if (!pins || typeof pins !== "object" || Array.isArray(pins))
+		throw new Error("Expected a URL to SHA-256 map");
+	const expectedSha256: Record<string, string> = {};
+	for (const [raw, digest] of Object.entries(pins).sort()) {
+		const key = normalize(raw);
+		if (
+			typeof digest !== "string" ||
+			!validHash(digest) ||
+			Object.hasOwn(expectedSha256, key)
+		)
+			throw new Error("Invalid or duplicate expected SHA-256");
+		expectedSha256[key] = digest;
+	}
+	return {
+		expectedSha256,
+		...numeric,
+		origins: origins.map((s) => new URL(s).origin),
+		documentOrigins: documents.map((s) => new URL(s).origin),
+		seeds: sources("seeds"),
+		feeds: sources("feeds"),
+		sitemap,
+		embedded,
+		robotsUnavailable,
+	};
+}
