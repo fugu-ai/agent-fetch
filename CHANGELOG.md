@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 - Agent-mode MCP now follows same-origin robots redirects to paths allowed by the operator. Each hop counts against the request budget.
 

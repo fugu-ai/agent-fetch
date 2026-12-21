@@ -13,7 +13,7 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.9.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.9.1.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 Imports through the old bare package name must move to `@fugu-ai/agent-fetch` and its subpaths. The command name and local store layout are unchanged from 0.5.
 
