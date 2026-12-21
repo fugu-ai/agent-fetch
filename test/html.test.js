@@ -62,3 +62,20 @@ test("table end closes implicit rows and preserves heading context", () => {
 		],
 	);
 });
+test("anchors wrapping tables retain text beyond row boundaries", () => {
+	const { edges } = extractLinks(
+		'<a href="/report.pdf"><table><tbody><tr><td>Financial</td></tr><tr><td>Statements</td></tr></tbody></table> 2025</a>',
+		base,
+	);
+	assert.equal(edges[0].text, "Financial Statements 2025");
+});
+test("each row owns only links from its own table", () => {
+	const { edges } = extractLinks(
+		'<table><tr><td>Annual<table></table><a href="a">Report</a><table><tr><td><a href="b">Note</a></table> 2025</table>',
+		base,
+	);
+	assert.deepEqual(
+		edges.map((e) => e.row),
+		["Annual Report 2025", "Note"],
+	);
+});
