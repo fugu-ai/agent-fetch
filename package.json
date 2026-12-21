@@ -30,11 +30,13 @@
     "test": "npm run build && node --test test/*.test.js",
     "test:tls": "npm run build && AGENT_FETCH_TLS_TEST=1 node --test test/tls.test.js",
     "study:coverage": "npm run build && node scripts/coverage-study.mjs",
-    "verify": "bash scripts/check.sh"
+    "verify": "bash scripts/check.sh",
+    "verify:properties": "npm run build && node --test test/properties.test.js"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.0",
     "@types/node": "^22.0.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.9.3"
   },
   "license": "SEE LICENSE IN LICENSE",
