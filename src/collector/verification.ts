@@ -12,7 +12,11 @@ export function verifySnapshot(store: string, state: State) {
 	const { coverage, discovery, acquisition, pending } =
 		coverageIndex(state).overall;
 	const ok = failed.length === 0;
-	const integrity = !ok ? "DAMAGED" : unchecked ? "UNCHECKED" : "VERIFIED";
+	const integrity: "DAMAGED" | "UNCHECKED" | "VERIFIED" = !ok
+		? "DAMAGED"
+		: unchecked
+			? "UNCHECKED"
+			: "VERIFIED";
 	const mode = state.mode;
 	return {
 		ok,

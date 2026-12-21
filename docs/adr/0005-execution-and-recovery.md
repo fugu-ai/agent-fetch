@@ -44,6 +44,8 @@ Progress counts committed start, resume, discovery, acquisition and gap events f
 
 During acquisition, inspection reads a committed journal snapshot and capabilities reads balances without attempting recovery. Response size is bounded. Fresh inspection time grows with run history and aggregate replay time grows with store history. A new acquisition selects the most recent matching prior run in start order during the accounting pass. Resume retains the stricter check that all prior events preceded the original run. See the [synthetic replay benchmark](../../scripts/journal-replay.mjs).
 
+Before waiting for origin pacing, record the planned wake time. After a crash, charge elapsed time through restart or the planned wake time, whichever comes first. This can include downtime but consumes no request or byte allowance.
+
 A graceful interruption records the transfer settlement and an `INTERRUPTED` stop for pending work. A task deadline records `TIME_BUDGET` and exhausts the stored elapsed allowance. On reopening, the writer settles any remaining reservation before recording a missing stop. A failed recovery append aborts recovery. The next attempt replays durable entries, including any settlement that already succeeded.
 
 The [stdio tests](../../test/agent-mcp.test.js) exercise live cancellation, restart and four hard crash boundaries. The [recovery tests](../../test/recovery-agent.test.js) cover failed recovery writes and deadlines. The [protocol tests](../../test/agent-protocol.test.js) exercise startup separation, bounded output and both retention modes.

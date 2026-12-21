@@ -32,7 +32,6 @@ test("operator identity captures canonical effective policy and transport", () =
 		disclosure: { urls: false, origins: false },
 		output: { ...policy.output },
 		retainOriginals: true,
-		maxWireBytes: policy.maxWireBytes,
 	});
 	assert.deepEqual(policy, explicit);
 	assert.match(policy.id, /^[0-9a-f]{64}$/);
@@ -69,6 +68,7 @@ test("operator rejects unsupported settings and invalid limits", () => {
 		{ paths: { [origin]: ["/filings%2f2026"] } },
 		{ maxRequests: 0 },
 		{ maxWireBytes: -1 },
+		{ httpcloak: true, maxWireBytes: 1024 },
 		{ aggregate: { maxRequests: null } },
 		{ aggregate: { maxBytes: 1.5 } },
 		{ aggregate: { maxDocuments: 1 } },

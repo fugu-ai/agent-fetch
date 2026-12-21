@@ -41,6 +41,7 @@ export type Artifact = {
 };
 type Expansion = { edges: Reference[]; next: Work[] };
 export type Event =
+	| { type: "pace"; until: number }
 	| { type: "resume" }
 	| {
 			type: "admission";
@@ -108,6 +109,7 @@ export class State {
 	elapsed = 0;
 	sitemaps = 0;
 	excludedEdges = 0;
+	pacingUntil?: number;
 	active?: Extract<Event, { type: "request" }>;
 	stopped?: string;
 	policy!: Policy;
@@ -115,6 +117,7 @@ export class State {
 	startedAt = "";
 	updatedAt = "";
 	apply({ event: e, elapsed, at }: RecordEntry) {
+		this.pacingUntil = e.type === "pace" ? e.until : undefined;
 		this.elapsed = elapsed;
 		this.updatedAt = at;
 		this.stopped = undefined;
@@ -483,6 +486,8 @@ export function summary(run: string, s: State) {
 export function displayEvent({ event: e, at, elapsed }: RecordEntry) {
 	const base = { at, elapsed };
 	switch (e.type) {
+		case "pace":
+			return { ...base, ...e };
 		case "resume":
 			return { ...base, type: e.type };
 		case "admission":

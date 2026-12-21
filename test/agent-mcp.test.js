@@ -611,3 +611,42 @@ test("a blocked inspection cannot prevent ping or cancellation", {
 		false,
 	);
 });
+
+test("hard interruption during pacing charges the wait once without a new request", {
+	timeout: 15000,
+}, async (t) => {
+	const box = workspace(t, { delayMs: 20000 });
+	const client = box.start("pacing");
+	await client.initialize();
+	client.call("fetch", urls("never"));
+	await until(
+		() => box.traced().some((e) => e.event === "pacing"),
+		"pacing wait",
+	);
+	const { latest, budget } = await client.tool("capabilities");
+	const state = () => {
+		const journal = new Journal({ store: box.store, run: latest.run });
+		try {
+			return journal.load();
+		} finally {
+			journal.close();
+		}
+	};
+	const before = state().elapsed;
+	await wait(150);
+	assert.ok(client.child.kill("SIGKILL"));
+	await client.closed;
+	const restarted = box.start();
+	await restarted.initialize();
+	const after = state();
+	assert.equal(after.stopped, "INTERRUPTED");
+	assert.ok(after.elapsed >= before + 100);
+	assert.ok(after.elapsed <= before + 20000);
+	assert.deepEqual((await restarted.tool("capabilities")).budget, budget);
+	assert.equal(state().elapsed, after.elapsed);
+	assert.deepEqual(
+		box.requests().map((r) => r.path),
+		["/robots.txt"],
+	);
+	await restarted.close();
+});

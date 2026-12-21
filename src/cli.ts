@@ -113,7 +113,7 @@ async function main() {
 	if (command === "extract")
 		return extract(required("file"), normalize(required("base")));
 	const store = values.store ?? ".agent-fetch";
-	const { list, diff, inspect, verify, plan, events } = await import(
+	const { list, diff, inspect, verifyArchive, plan, events } = await import(
 		"./collector/index.js"
 	);
 	if (command === "list") return print(list(store));
@@ -122,7 +122,7 @@ async function main() {
 	if (command === "inspect")
 		return print(inspect({ store, run: required("run") }));
 	if (command === "verify") {
-		const result = verify({ store, run: required("run") });
+		const result = verifyArchive({ store, run: required("run") });
 		if (values["require-complete"] ? !result.verifiedComplete : !result.ok)
 			process.exitCode = 1;
 		return print(result);

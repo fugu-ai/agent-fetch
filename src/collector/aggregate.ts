@@ -3,13 +3,10 @@ import type { OperatorPolicy } from "./operator.js";
 import type { Event, State } from "./model.js";
 
 export function interruptedTime(state: State) {
-	return state.active
-		? Math.max(
-				0,
-				Math.min(Date.now(), state.active.deadline) -
-					Date.parse(state.updatedAt),
-			)
-		: 0;
+	const deadline = state.active?.deadline ?? state.pacingUntil;
+	return deadline === undefined
+		? 0
+		: Math.max(0, Math.min(Date.now(), deadline) - Date.parse(state.updatedAt));
 }
 
 // Sum other runs while holding the writer lock. The current State supplies
@@ -33,7 +30,10 @@ export function aggregate(
 		const recovered =
 			recover && (state.active || (state.queue.size && !state.stopped));
 		if (recovered) {
-			const elapsed = state.elapsed + interruptedTime(state);
+			const elapsed = Math.min(
+				state.policy.timeoutMs,
+				state.elapsed + interruptedTime(state),
+			);
 			const at = new Date().toISOString();
 			function record(event: Event) {
 				const entry = { event, at, elapsed };

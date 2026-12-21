@@ -16,7 +16,8 @@ import { Journal, intact } from "./store.js";
 import { Network, Stop, Refusal, Deferred, cancelled } from "./network.js";
 
 export type Report = ReturnType<typeof summary>;
-export type Progress = ReturnType<typeof displayEvent> & { run: string };
+type RunProgress = ReturnType<typeof displayEvent> & { run: string };
+export type Progress = Exclude<RunProgress, { type: "resume" | "pace" }>;
 type Preview = (item: Artifact, bytes: Buffer) => void;
 export type CollectOptions = {
 	store: string;
@@ -118,7 +119,7 @@ export async function* agentEvents(
 	task: unknown,
 	signal?: AbortSignal,
 	preview?: Preview,
-): AsyncGenerator<Progress, Report> {
+): AsyncGenerator<RunProgress, Report> {
 	const options: CollectOptions = { store: operator.store, signal };
 	let policy: RunPolicy | undefined;
 	if (
@@ -151,7 +152,7 @@ export async function agentRun(
 }
 
 export async function finish(
-	iterator: AsyncGenerator<Progress, Report>,
+	iterator: AsyncGenerator<RunProgress, Report>,
 ): Promise<Report> {
 	for (;;) {
 		const step = await iterator.next();
@@ -159,12 +160,24 @@ export async function finish(
 	}
 }
 
+// Only agent runs record resume and pacing markers. Keep the
+// locked event stream exhaustively matchable by existing consumers.
+function coordinate(
+	plan: RunPolicy,
+	options: CollectOptions,
+): AsyncGenerator<Progress, Report>;
+function coordinate(
+	plan: RunPolicy | undefined,
+	options: CollectOptions,
+	operator: OperatorPolicy,
+	preview?: Preview,
+): AsyncGenerator<RunProgress, Report>;
 async function* coordinate(
 	plan: RunPolicy | undefined,
 	options: CollectOptions,
 	operator?: OperatorPolicy,
 	preview?: Preview,
-): AsyncGenerator<Progress, Report> {
+): AsyncGenerator<RunProgress, Report> {
 	const run = options.run ?? randomUUID();
 	let exportManifest = false;
 	const journal = new Journal(
@@ -187,7 +200,7 @@ async function* coordinate(
 		if (!policy) throw new Error("Unknown run");
 		if (operator && options.resume && !sameOperator(state, operator))
 			throw new Error("POLICY_MISMATCH");
-		const pending: Progress[] = [];
+		const pending: RunProgress[] = [];
 		const interruptedMs = interruptedTime(state);
 		const base = performance.now() - state.elapsed - interruptedMs;
 		const elapsed = () => Math.floor(performance.now() - base);

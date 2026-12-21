@@ -278,6 +278,8 @@ export function operatorPolicy(input: unknown): OperatorPolicy {
 			throw new Error("Invalid httpcloak option");
 	}
 	const parsed = operatorDefaults({ ...collector, origins, feeds });
+	if (parsed.httpcloak && raw.maxWireBytes !== undefined)
+		throw new Error("maxWireBytes requires the direct transport");
 	const limits = Object.freeze(
 		Object.fromEntries(
 			limitKeys.map((key) => [key, parsed[key] === 0 ? 0 : parsed[key]]),

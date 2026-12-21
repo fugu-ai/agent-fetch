@@ -102,14 +102,17 @@ export class Network {
 				p.operator.maxWireBytes,
 			);
 		}
-		const pause =
-			Math.max(
-				s.nextAt.get(url.origin) ?? 0,
-				this.prior?.nextAt.get(url.origin) ?? 0,
-			) - Date.now();
+		const until = Math.max(
+			s.nextAt.get(url.origin) ?? 0,
+			this.prior?.nextAt.get(url.origin) ?? 0,
+		);
+		const pause = until - Date.now();
 		if (pause >= availableMs || pause >= p.requestTimeoutMs)
 			throw new Deferred();
-		if (pause > 0) await wait(pause, undefined, { signal });
+		if (pause > 0) {
+			if (p.operator) this.record({ type: "pace", until });
+			await wait(Math.max(0, until - Date.now()), undefined, { signal });
+		}
 		signal.throwIfAborted();
 		if (cancelled(this.signal)) throw new Stop("INTERRUPTED");
 		const remainingMs = this.remaining();

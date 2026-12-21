@@ -20,7 +20,7 @@ Validate all seeds before any DNS lookup. Apply the relevant origin and path rul
 | Aggregate | Optional total requests and accounted body bytes | All agent runs in this store across processes and policy changes |
 | Output | Serialized response bytes, page items and preview size | Each response, including local reads |
 
-Use the collector's response byte accounting for both ledgers. Wire and decoded size guards remain independent. Track usage even when aggregate ceilings are absent. Report an absent ceiling as `null`, exhausted as zero. Start with lifetime totals. Daily windows would require a separate reset rule. Use a dedicated agent store so locked jobs cannot be confused with aggregate usage.
+Use the collector's response byte accounting for both ledgers. The direct transport guards wire and decoded sizes independently. Reject an explicit `maxWireBytes` with httpcloak because it delivers decoded bytes without an upstream wire count. Track usage even when aggregate ceilings are absent. Report an absent ceiling as `null`, exhausted as zero. Start with lifetime totals. Daily windows would require a separate reset rule. Use a dedicated agent store so locked jobs cannot be confused with aggregate usage.
 
 Under the single writer lock, derive both balances from the same durable request and response records. Before dispatch, charge one request and reserve the smallest of the resource cap and remaining task and aggregate bytes. Count robots, redirects and retries individually. Stop before dispatch if any applicable allowance is exhausted. Settlement replaces reserved bytes with the recorded charge. Include outstanding reservations in remaining balances. [Interrupted transfers](0005-execution-and-recovery.md) consume their entire reservation once.
 

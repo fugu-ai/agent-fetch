@@ -37,7 +37,16 @@ function read<T>(job: Job, fn: (db: Journal, state: State) => T) {
 export function inspect(job: Job) {
 	return read(job, (_, state) => summary(job.run, state));
 }
+/** The original collector contract covers retained collection and map jobs. */
 export function verify(job: Job) {
+	const result = verifyArchive(job);
+	const { mode, integrity } = result;
+	if (mode === "fetch" || integrity === "UNCHECKED")
+		throw new Error("Use verifyArchive for agent runs");
+	return { ...result, mode, integrity };
+}
+/** Includes agent fetches and acquisitions with no retained original. */
+export function verifyArchive(job: Job) {
 	return read(job, (db, state) => ({
 		run: job.run,
 		...verifySnapshot(job.store, state),

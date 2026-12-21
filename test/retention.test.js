@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Duplex } from "node:stream";
 import test from "node:test";
-import { inspect, verify } from "@fugu-ai/agent-fetch/collector";
+import { inspect, verify, verifyArchive } from "@fugu-ai/agent-fetch/collector";
 import { agentRun } from "../dist/collector/acquisition.js";
 import { operatorPolicy } from "../dist/collector/operator.js";
 import { blobPath, Journal } from "../dist/collector/store.js";
@@ -104,7 +104,8 @@ test("unretained fetch commits digest, status and bounded preview without keepin
 		"utf8",
 	);
 	assert.doesNotMatch(exported, /private-(?:header|body)-fixture/i);
-	const checked = verify(job);
+	assert.throws(() => verify(job), /verifyArchive/);
+	const checked = verifyArchive(job);
 	assert.equal(checked.checked, 0);
 	assert.equal(checked.integrity, "UNCHECKED");
 	assert.equal(checked.verifiedComplete, false);
@@ -130,7 +131,7 @@ test("unretained fetch commits digest, status and bounded preview without keepin
 	} finally {
 		reader.close();
 	}
-	assert.equal(verify(job).integrity, "UNCHECKED");
+	assert.equal(verifyArchive(job).integrity, "UNCHECKED");
 });
 
 test("unretained repetitions send no validators and unmatched 304 is terminal", async (t) => {

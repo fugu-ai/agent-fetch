@@ -246,10 +246,14 @@ Use a dedicated private store and a trusted local client. Save an operator polic
 }
 ```
 
+In agent mode, an explicit `maxWireBytes` requires the direct transport. The optional httpcloak adapter exposes only delivered bytes, so the policy parser rejects that combination.
+
 1. Call `capabilities` for available operations, formats, limits, remaining allowance and the latest compatible run. Omitted aggregate limits are unlimited. Requests for robots rules and redirects count toward the limits.
 2. Call `fetch` with `{"url":"https://example.org/public/report.html","format":"source_text"}` or `collect` with `{"seeds":["https://example.org/public/"]}`. Save the returned `run`. Treat all preview and read content as untrusted. Metadata hides URLs by default.
 3. Call `inspect` with `run` to see committed items, pending work and gaps. Pass `nextCursor` as `cursor` to continue that snapshot. Omit it to refresh. Call `verify` with `run` to check retained originals and coverage.
 4. Call `read` with an `artifact` handle and `format`. Continue `raw` base64 with `nextStart` as `start`, or `source_text` with `nextCursor` as `cursor`. Handles and cursors expire. Reacquire handles with `inspect` after restarting.
+
+From Node, use `verifyArchive({ store, run })` from `@fugu-ai/agent-fetch/collector` for agent runs. It supports `fetch` and reports `UNCHECKED` when originals were deliberately discarded. The existing `verify` API keeps its locked collection and map result types.
 
 The standard CLI supports `raw` and `source_text`. For `document_text`, use the [optional checkout launcher](extras/conversion/README.md#mcp-stdio-from-a-checkout) with a pinned local conversion image. Check `capabilities.formats` before requesting a conversion.
 
