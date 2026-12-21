@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { Duplex, Readable, Writable } from "node:stream";
 import test from "node:test";
-import { allowOrigins, streamFetch } from "agent-fetch";
+import { allowOrigins, streamFetch } from "@fugu-ai/agent-fetch";
 import { limits, transfer } from "../dist/core/transfer.js";
 
 test("the transfer cap holds even if the parsed body exceeds its length hint", async () => {

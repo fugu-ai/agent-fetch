@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { gzipSync } from "node:zlib";
-import { plan } from "agent-fetch/collector";
+import { plan } from "@fugu-ai/agent-fetch/collector";
 import { Journal, Stage, blobPath } from "../dist/collector/store.js";
 import { State, summary } from "../dist/collector/model.js";
 import { processWork } from "../dist/collector/discover.js";

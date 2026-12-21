@@ -13,7 +13,7 @@ import {
 	outstandingLookups,
 	safeFetch,
 	streamFetch,
-} from "agent-fetch";
+} from "@fugu-ai/agent-fetch";
 
 const origin = "https://example.test";
 const allow = allowOrigins([origin]);

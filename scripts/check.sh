@@ -13,7 +13,9 @@ fi
 node - "$version" <<'JS'
 const assert = require("node:assert/strict");
 const lock = require("./package-lock.json");
+assert.equal(require("./package.json").private,true);
 for (const pkg of [require("./package.json"), lock, lock.packages[""]]) {
+  assert.equal(pkg.name, "@fugu-ai/agent-fetch");
   assert.equal(pkg.version, process.argv[2], "Package versions disagree");
 }
 JS
@@ -37,11 +39,11 @@ JS
 (
   cd "$tmp"
   npm install --min-release-age=2 --offline --ignore-scripts --no-audit --no-fund ./*.tgz
-  node --input-type=module -e "import 'agent-fetch'; import 'agent-fetch/collector'; import 'agent-fetch/extraction'"
+  node --input-type=module -e "import '@fugu-ai/agent-fetch'; import '@fugu-ai/agent-fetch/collector'; import '@fugu-ai/agent-fetch/extraction'"
   node_modules/.bin/agent-fetch --version | grep -Fx "agent-fetch/$version"
   node_modules/.bin/agent-fetch plan --url https://example.org >/dev/null
-  test -s node_modules/agent-fetch/dist/index.d.ts
-  test -s node_modules/agent-fetch/LICENSE
+  test -s node_modules/@fugu-ai/agent-fetch/dist/index.d.ts
+  test -s node_modules/@fugu-ai/agent-fetch/LICENSE
 )
 
 cp scripts/consumer.mts "$tmp/consumer.mts"

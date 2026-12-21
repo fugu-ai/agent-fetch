@@ -1,6 +1,6 @@
-import { allowOrigins, safeFetch, streamFetch } from "agent-fetch";
-import { collect, events, type CollectionConfig } from "agent-fetch/collector";
-import { extractLinks } from "agent-fetch/extraction";
+import { allowOrigins, safeFetch, streamFetch } from "@fugu-ai/agent-fetch";
+import { collect, events, type CollectionConfig } from "@fugu-ai/agent-fetch/collector";
+import { extractLinks } from "@fugu-ai/agent-fetch/extraction";
 import type { Writable } from "node:stream";
 
 const origin = "https://example.org";
