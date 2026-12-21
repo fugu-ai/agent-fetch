@@ -1,3 +1,5 @@
+import { htmlEntities } from "./html-entities.js";
+
 // This is a bounded token reader for discovery, not a DOM or HTML sanitizer.
 export type Attributes = Record<string, string>;
 type Token =
@@ -6,7 +8,7 @@ type Token =
 	| { kind: "end"; name: string }
 	| { kind: "invalid" };
 
-const named = new Map(
+const xmlNamed = new Map(
 	Object.entries({
 		amp: "&",
 		lt: "<",
@@ -16,11 +18,11 @@ const named = new Map(
 		nbsp: "\u00a0",
 	}),
 );
-function unescapeText(s: string) {
+function unescapeXml(s: string) {
 	return s.replace(
 		/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,5});/g,
 		(raw, key: string) => {
-			if (!key.startsWith("#")) return named.get(key) ?? raw;
+			if (!key.startsWith("#")) return xmlNamed.get(key) ?? raw;
 			const code =
 				key[1] === "x"
 					? Number.parseInt(key.slice(2), 16)
@@ -31,6 +33,40 @@ function unescapeText(s: string) {
 		},
 	);
 }
+// The HTML numeric reference replacements for 0x80–0x9f.
+const controlReplacements = [
+	0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030,
+	0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d,
+	0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e,
+	0x178,
+];
+
+function unescapeHtml(s: string, attribute = false) {
+	if (!s.includes("&")) return s;
+	return s.replace(
+		/&(?:#(?:[xX][0-9a-fA-F]+|[0-9]+);?|[a-zA-Z][a-zA-Z0-9]{0,30};?)/g,
+		(raw, offset: number) => {
+			const key = raw.slice(1);
+			if (key[0] === "#") {
+				const hex = key[1] === "x" || key[1] === "X";
+				const code = Number.parseInt(key.slice(hex ? 2 : 1), hex ? 16 : 10);
+				if (code > 0x10ffff || code === 0 || (code >= 0xd800 && code <= 0xdfff))
+					return "\ufffd";
+				return String.fromCodePoint(controlReplacements[code - 0x80] ?? code);
+			}
+			for (let length = key.length; length > 0; length--) {
+				const name = key.slice(0, length);
+				if (!Object.hasOwn(htmlEntities, name)) continue;
+				const following = s[offset + 1 + length] ?? "";
+				if (attribute && !name.endsWith(";") && /[a-zA-Z0-9=]/.test(following))
+					return raw;
+				return htmlEntities[name] + key.slice(length);
+			}
+			return raw;
+		},
+	);
+}
+
 const space = (c: string) =>
 	c === " " || c === "\n" || c === "\r" || c === "\t" || c === "\f";
 const rawElements = new Set([
@@ -70,6 +106,7 @@ function* scanTokens(
 	const xml = mode === "xml";
 	let i = 0;
 	const n = source.length;
+	const commentEnd = /--!?>/g;
 	function whitespace() {
 		while (space(source[i])) i++;
 	}
@@ -84,17 +121,30 @@ function* scanTokens(
 			const start = i;
 			const end = source.indexOf("<", i);
 			i = end < 0 ? n : end;
-			yield { kind: "text", text: unescapeText(source.slice(start, i)) };
+			const text = source.slice(start, i);
+			yield {
+				kind: "text",
+				text: xml ? unescapeXml(text) : unescapeHtml(text),
+			};
 			continue;
 		}
 		if (source.startsWith("<!--", i)) {
-			i = source.indexOf("-->", i + 4);
-			if (i < 0) {
-				yield invalid;
-				return;
+			commentEnd.lastIndex = i + 4;
+			if (xml) {
+				i = source.indexOf("-->", i + 4);
+				if (i >= 0) {
+					i += 3;
+					continue;
+				}
+			} else if (source[i + 4] === ">" || source.startsWith("->", i + 4)) {
+				i += source[i + 4] === ">" ? 5 : 6;
+				continue;
+			} else if (commentEnd.test(source)) {
+				i = commentEnd.lastIndex;
+				continue;
 			}
-			i += 3;
-			continue;
+			yield invalid;
+			return;
 		}
 		if (xml && source.startsWith("<![CDATA[", i)) {
 			const end = source.indexOf("]]>", i + 9);
@@ -133,7 +183,7 @@ function* scanTokens(
 			return;
 		}
 		whitespace();
-		if (closing) {
+		if (closing && xml) {
 			if (source[i] !== ">") {
 				yield invalid;
 				return;
@@ -185,7 +235,8 @@ function* scanTokens(
 				yield invalid;
 				return;
 			}
-			attrs[key] ??= unescapeText(value);
+			if (!closing)
+				attrs[key] ??= xml ? unescapeXml(value) : unescapeHtml(value, true);
 			whitespace();
 		}
 		if (i >= n) {
@@ -194,6 +245,10 @@ function* scanTokens(
 		}
 		const empty = source[i] === "/";
 		i += empty ? 2 : 1;
+		if (closing) {
+			yield { kind: "end", name };
+			continue;
+		}
 		yield { kind: "start", name, attrs, empty };
 		if (!xml && rawElements.has(name)) {
 			const start = i;
@@ -203,7 +258,7 @@ function* scanTokens(
 				const end = i + 2 + name.length;
 				if (
 					source.slice(i + 2, end).toLowerCase() === name &&
-					(source[end] === ">" || space(source[end]))
+					(source[end] === ">" || source[end] === "/" || space(source[end]))
 				)
 					break;
 				i += 2;

@@ -17,13 +17,14 @@ function charset(type: string) {
 	}
 }
 
-function metaCharset(body: Uint8Array) {
+function* charsetLabels(body: Uint8Array, contentType: string) {
+	yield charset(contentType);
 	const prefix = Buffer.from(body.subarray(0, 1024)).toString("latin1");
 	for (const t of tokens(prefix)) {
 		if (t.kind !== "start" || t.name !== "meta") continue;
-		if (t.attrs.charset) return t.attrs.charset;
-		if (t.attrs["http-equiv"]?.toLowerCase() === "content-type")
-			return charset(t.attrs.content ?? "");
+		if (t.attrs.charset) yield t.attrs.charset;
+		else if (t.attrs["http-equiv"]?.toLowerCase() === "content-type")
+			yield charset(t.attrs.content ?? "");
 	}
 }
 
@@ -34,7 +35,7 @@ export function decodeBody(body: Uint8Array, contentType = "") {
 		return new TextDecoder("utf-16le").decode(body);
 	if (body[0] === 0xfe && body[1] === 0xff)
 		return new TextDecoder("utf-16be").decode(body);
-	for (const label of [charset(contentType), metaCharset(body)]) {
+	for (const label of charsetLabels(body, contentType)) {
 		if (!label) continue;
 		try {
 			return new TextDecoder(label).decode(body);
@@ -108,9 +109,14 @@ export function extractLinks(
 		}
 		const start = t.kind === "start";
 		if (start && !result.record(0)) break;
-		if (t.name === "tr") {
+		if (
+			t.name === "tr" ||
+			["thead", "tbody", "tfoot"].includes(t.name) ||
+			(!start && t.name === "table")
+		) {
+			if (row !== undefined) anchor = undefined;
 			closeRow();
-			if (start) {
+			if (start && t.name === "tr") {
 				row = "";
 				rowStart = result.edges.length;
 			}
