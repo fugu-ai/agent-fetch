@@ -980,6 +980,83 @@ test("installed CLI recovery across durable boundaries", async (t) => {
 	);
 
 	await t.test(
+		"recovery charges repeated crashes on the same pending document separately",
+		() => {
+			const run = job("repeated-crash", "repeated-crash.json");
+			const reservedBytes = 512;
+			const finalBytes = Buffer.byteLength(expected.get(interruptedUrl));
+			const maxBytes = priorBytes + 2 * reservedBytes + finalBytes;
+			writeFileSync(
+				join(cwd, "repeated-crash.json"),
+				JSON.stringify({
+					seeds: [table, interruptedUrl],
+					origins: [site, files],
+					delayMs: 0,
+					maxRequests: 6,
+					maxBytes,
+					maxFileBytes: reservedBytes,
+				}),
+			);
+
+			const before = execute(run.collect, { phase: "reserved" });
+			assert.deepEqual(
+				before.requests.map(({ host, path }) => `https://${host}${path}`),
+				[`${site}/robots.txt`, table, `${files}/robots.txt`],
+			);
+			const reserved = execute(["inspect", ...run.ref]).report;
+			assert.equal(reserved.requests, 4);
+			assert.equal(reserved.bytes, priorBytes);
+			assert.equal(reserved.reservedBytes, reservedBytes);
+			assert.equal(reserved.pending, 1);
+			assert.deepEqual(
+				reserved.items.map(({ url }) => url),
+				[table],
+			);
+
+			const interrupted = execute(run.resume, { phase: "interrupt" });
+			assert.deepEqual(
+				interrupted.requests.map(({ path }) => path),
+				[interruptedPath],
+			);
+			const paused = execute(["inspect", ...run.ref]).report;
+			assert.equal(paused.requests, 5);
+			assert.equal(paused.bytes, priorBytes + reservedBytes);
+			assert.equal(paused.reservedBytes, reservedBytes);
+			assert.equal(paused.pending, 1);
+			assert.deepEqual(paused.items, reserved.items);
+			const staging = join(run.store, "staging");
+			const parts = readdirSync(staging);
+			assert.equal(parts.length, 1);
+			assert.equal(readFileSync(join(staging, parts[0]), "utf8"), "%PDF-1.4");
+
+			const after = execute(run.resume);
+			assert.deepEqual(
+				after.requests.map(({ path }) => path),
+				[interruptedPath],
+			);
+			assertArchive(
+				after.report,
+				run.store,
+				new Map([table, interruptedUrl].map((url) => [url, expected.get(url)])),
+			);
+			assert.equal(after.report.requests, 6);
+			assert.equal(after.report.bytes, maxBytes);
+			assertLedger(
+				run,
+				after.report,
+				[...before.requests, ...after.requests],
+				[
+					{ url: interruptedUrl, bytes: reservedBytes },
+					{ url: interruptedUrl, bytes: reservedBytes },
+				],
+			);
+			assertRestartIsIdle(run, after.report);
+			assert.deepEqual(readdirSync(staging), []);
+			assert.equal(execute(["verify", ...run.ref]).report.ok, true);
+		},
+	);
+
+	await t.test(
 		"recovery preserves a committed reference without downloading it again",
 		() => {
 			const run = job("referenced");

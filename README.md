@@ -231,6 +231,8 @@ Handles expire on restart. Keep the configured store private and under the opera
 
 Run `npm run verify` for type checking, lint, the offline archive fixture, regression tests and a clean package installation. `npm run test:tls` additionally needs OpenSSL and permission to bind loopback. See [tested guarantees and deployment limits](GUARD-COVERAGE.md).
 
+Run `node scripts/recovery-model.mjs` to explore repeated crashes in the [bounded recovery model](docs/recovery-model.md). Run `npm run verify:recovery` to test the installed CLI against real process interruptions.
+
 ### Release evidence
 
 After installing the development dependencies, run this from a Git checkout with Bash, OpenSSL and loopback access.
