@@ -11,6 +11,7 @@ import { Duplex } from "node:stream";
 
 const archive = "archive.example.org";
 const files = "files.example.org";
+const interruptedPath = "/2020/report.pdf";
 const phase = process.env.ARCHIVE_PHASE;
 const revised = phase === "revision";
 const html = (body) => ({ body, type: "text/html" });
@@ -149,7 +150,7 @@ https.Agent.prototype.createConnection = (options) => {
 			this.push(`${headers.join("\r\n")}\r\n\r\n`);
 			if (
 				(phase === "pause" && path === "/catalog") ||
-				(["interrupt", "cancel"].includes(phase) && path === "/2020/report.pdf")
+				(["interrupt", "cancel"].includes(phase) && path === interruptedPath)
 			) {
 				this.push(body.slice(0, 8));
 				setImmediate(() =>
@@ -165,6 +166,28 @@ https.Agent.prototype.createConnection = (options) => {
 		},
 	});
 };
+if (phase === "reserved") {
+	// The request is admitted and its reservation is durable before GET.
+	const get = https.get;
+	https.get = (options, ...args) => {
+		if (options.servername === files && options.path === interruptedPath)
+			process.kill(process.pid, "SIGKILL");
+		return get(options, ...args);
+	};
+}
+if (phase === "referenced") {
+	// The CLI emits acquired progress only after committing the artifact reference.
+	const write = process.stdout.write;
+	process.stdout.write = function (chunk, ...args) {
+		const progress = JSON.parse(chunk);
+		if (
+			progress.type === "acquired" &&
+			progress.item.url === `https://${files}${interruptedPath}`
+		)
+			process.kill(process.pid, "SIGKILL");
+		return write.call(this, chunk, ...args);
+	};
+}
 if (phase === "published") {
 	const publish = fs.linkSync;
 	fs.linkSync = (from, to) => {
