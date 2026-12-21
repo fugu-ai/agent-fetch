@@ -1,3 +1,4 @@
+import { canonicalPolicy } from "./config.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	openSync,
@@ -343,6 +344,7 @@ export class Journal {
 	load(run = this.job.run, optional = false) {
 		const state = new State(!this.key);
 		for (const entry of this.records(run)) state.apply(entry);
+		if (state.policy) state.policy = canonicalPolicy(state.policy);
 		if (!state.policy && !optional) throw new Error("Unknown run");
 		return state;
 	}

@@ -57,7 +57,7 @@ export function plan(config: CollectionConfig): Policy {
 			value.some((s) => typeof s !== "string" || !s.trim())
 		)
 			throw new Error(`Expected URL array for ${key}`);
-		return [...new Set(value)];
+		return value;
 	}
 	const origins = list("origins"),
 		documents = list("documentOrigins", true);
@@ -100,7 +100,7 @@ export function plan(config: CollectionConfig): Policy {
 	if (!pins || typeof pins !== "object" || Array.isArray(pins))
 		throw new Error("Expected a URL to SHA-256 map");
 	const expectedSha256: Record<string, string> = {};
-	for (const [raw, digest] of Object.entries(pins).sort()) {
+	for (const [raw, digest] of Object.entries(pins)) {
 		const key = normalize(raw);
 		if (
 			typeof digest !== "string" ||
@@ -117,7 +117,7 @@ export function plan(config: CollectionConfig): Policy {
 		throw new Error(
 			"A URL has conflicting source roles. Choose either seeds or feeds.",
 		);
-	return {
+	return canonicalPolicy({
 		expectedSha256,
 		...numeric,
 		origins: origins.map((s) => new URL(s).origin),
@@ -127,5 +127,19 @@ export function plan(config: CollectionConfig): Policy {
 		sitemap,
 		embedded,
 		robotsUnavailable,
+	});
+}
+
+// Retain first-seen order for work. Earlier journals can contain canonical aliases.
+export function canonicalPolicy(policy: Policy): Policy {
+	return {
+		...policy,
+		expectedSha256: Object.fromEntries(
+			Object.entries(policy.expectedSha256).sort(),
+		),
+		origins: [...new Set(policy.origins)],
+		documentOrigins: [...new Set(policy.documentOrigins)],
+		seeds: [...new Set(policy.seeds)],
+		feeds: [...new Set(policy.feeds)],
 	};
 }

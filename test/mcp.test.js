@@ -142,3 +142,116 @@ test("tools bind issued handles to a matching job and keep original content sepa
 	assert.equal((await call("verify", ref)).ok, false);
 	assert.equal((await call("read", { artifact })).error, "DAMAGED_ORIGINAL");
 });
+test("canonical URL aliases do not lock an interrupted job out of its own tools", async (t) => {
+	const { collectionTools } = await import("../dist/tools.js");
+	const { plan } = await import("@fugu-ai/agent-fetch/collector");
+	const store = mkdtempSync(join(tmpdir(), "af-tools-"));
+	t.after(() => rmSync(store, { recursive: true, force: true }));
+	const origin = "https://example.org";
+	const policy = plan({
+		origins: [origin, `${origin}/`],
+		seeds: [origin, `${origin}/`],
+		feeds: [`${origin}/feed`, `${origin}/feed#top`],
+		expectedSha256: {
+			"https://EXAMPLE.org/z": "a".repeat(64),
+			"https://example.org/a": "b".repeat(64),
+		},
+	});
+	const call = collectionTools(
+		{ store, run: "aliases" },
+		policy,
+		AbortSignal.abort(),
+	);
+	const ref = { job: (await call("collection", {})).job };
+	assert.equal((await call("collect", ref)).requests, 0);
+	assert.equal((await call("inspect", ref)).pending, 2);
+	assert.equal((await call("verify", ref)).ok, true);
+	assert.equal((await call("resume", ref)).pending, 2);
+	assert.equal(JSON.stringify(plan(policy)), JSON.stringify(policy));
+});
+test("inspection pages stay on the same snapshot until restarted", async (t) => {
+	const { collectionTools } = await import("../dist/tools.js");
+	const { Journal } = await import("../dist/collector/store.js");
+	const { plan, collect } = await import("@fugu-ai/agent-fetch/collector");
+	const store = mkdtempSync(join(tmpdir(), "af-tools-"));
+	t.after(() => rmSync(store, { recursive: true, force: true }));
+	const job = { store, run: "pages" };
+	const policy = plan({
+		origins: ["https://example.org"],
+		seeds: Array.from({ length: 17 }, (_, i) => `https://example.org/${i}`),
+	});
+	await collect(policy, { ...job, signal: AbortSignal.abort() });
+	const call = collectionTools(job, policy, AbortSignal.abort());
+	const ref = { job: (await call("collection", {})).job };
+	const first = await call("inspect", ref);
+	assert.equal(first.nextStart, 16);
+	const db = new Journal(job, true);
+	try {
+		db.append({
+			at: new Date().toISOString(),
+			elapsed: 1,
+			event: {
+				type: "discover",
+				url: policy.seeds[0],
+				edges: [],
+				gaps: [],
+				next: [],
+			},
+		});
+	} finally {
+		db.close();
+	}
+	const last = await call("inspect", { ...ref, start: first.nextStart });
+	assert.equal(last.evidence.length, 1);
+	assert.equal(last.pending, 17);
+	assert.equal((await call("inspect", ref)).pending, 16);
+});
+
+test("SIGTERM releases a blocked MCP reply even when the client never drains", {
+	timeout: 10000,
+}, async (t) => {
+	const { spawn } = await import("node:child_process");
+	const { once } = await import("node:events");
+	const cwd = mkdtempSync(join(tmpdir(), "af-tools-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	writeFileSync(
+		join(cwd, "job.json"),
+		JSON.stringify({
+			seeds: ["https://example.org"],
+			origins: ["https://example.org"],
+		}),
+	);
+	const child = spawn(
+		process.execPath,
+		[
+			join(import.meta.dirname, "../dist/cli.js"),
+			"mcp",
+			"--config",
+			"job.json",
+			"--store",
+			"unused",
+			"--run",
+			"test",
+		],
+		{ cwd, stdio: ["pipe", "pipe", "ignore"] },
+	);
+	t.after(() => child.kill("SIGKILL"));
+	const exited = once(child, "exit");
+	child.stdin.on("error", (error) => {
+		if (!["EPIPE", "ECONNRESET"].includes(error.code)) throw error;
+	});
+	const send = (id, method, params = {}) =>
+		child.stdin.write(
+			`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+		);
+	send(1, "initialize", { protocolVersion: "2025-11-25" });
+	await once(child.stdout, "readable");
+	child.stdout.read();
+	send(undefined, "notifications/initialized");
+	for (let i = 2; i < 1002; i++) send(i, "tools/list");
+	// Wait until the client has stopped consuming output, then leave its pipe full.
+	await once(child.stdout, "readable");
+	await new Promise((resolve) => setTimeout(resolve, 250));
+	child.kill("SIGTERM");
+	assert.deepEqual(await exited, [143, null]);
+});

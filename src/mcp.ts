@@ -105,12 +105,19 @@ export async function serve(job: Job, policy: Policy, signal: AbortSignal) {
 						: { code: -32603, message: "Internal error" },
 			};
 		}
+		if (signal.aborted) break;
 		if (
 			response &&
 			!process.stdout.write(
 				`${JSON.stringify({ jsonrpc: "2.0", ...response })}\n`,
 			)
-		)
-			await once(process.stdout, "drain");
+		) {
+			try {
+				await once(process.stdout, "drain", { signal });
+			} catch (error) {
+				if (!signal.aborted) throw error;
+				return;
+			}
+		}
 	}
 }

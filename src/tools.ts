@@ -169,6 +169,30 @@ export function collectionTools(job: Job, policy: Policy, signal: AbortSignal) {
 			db.close();
 		}
 	}
+	// Hold only the current inspection view. A new first page selects a fresh snapshot.
+	let view:
+		| (Pick<Report, "items" | "evidence"> & ReturnType<typeof totals>)
+		| undefined;
+	function page(start: number) {
+		if (!view) return failure("START_INSPECTION_FIRST");
+		const { items, evidence, ...counts } = view;
+		const end = start + pageSize;
+		const count = Math.max(items.length, evidence.length);
+		if (start > count) return failure("INVALID_OFFSET");
+		return {
+			...counts,
+			items: items.slice(start, end).map(describe),
+			evidence: evidence
+				.slice(start, end)
+				.map(({ reason, stage, gate, conflicts }) => ({
+					reason,
+					stage,
+					gate,
+					conflicts,
+				})),
+			nextStart: end < count ? end : null,
+		};
+	}
 	return async (name: string, args: Record<string, unknown>) => {
 		const definition = tools.find((t) => t.name === name);
 		if (
@@ -211,6 +235,10 @@ export function collectionTools(job: Job, policy: Policy, signal: AbortSignal) {
 		try {
 			if (name === "collect")
 				return totals(await collect(policy, { ...job, signal }));
+			if (name === "inspect") {
+				if (start > 0) return page(start);
+				view = undefined;
+			}
 			const state = snapshot();
 			if (!state) return failure("POLICY_MISMATCH");
 			if (name === "resume")
@@ -223,22 +251,12 @@ export function collectionTools(job: Job, policy: Policy, signal: AbortSignal) {
 				return { ok: failed === 0, checked: state.items.length, failed };
 			}
 			const report = summary(job.run, state);
-			const end = start + pageSize;
-			const count = Math.max(report.items.length, report.evidence.length);
-			if (start > count) return failure("INVALID_OFFSET");
-			return {
+			view = {
 				...totals(report),
-				items: report.items.slice(start, end).map(describe),
-				evidence: report.evidence
-					.slice(start, end)
-					.map(({ reason, stage, gate, conflicts }) => ({
-						reason,
-						stage,
-						gate,
-						conflicts,
-					})),
-				nextStart: end < count ? end : null,
+				items: report.items,
+				evidence: report.evidence,
 			};
+			return page(start);
 		} catch {
 			return failure("JOB_UNAVAILABLE");
 		}

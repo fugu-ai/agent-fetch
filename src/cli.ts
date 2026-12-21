@@ -153,11 +153,17 @@ async function main() {
 		controller.signal.addEventListener("abort", () => process.stdin.destroy(), {
 			once: true,
 		});
-		return serve(
-			{ store: required("store"), run: required("run") },
-			policy,
-			controller.signal,
-		);
+		try {
+			await serve(
+				{ store: required("store"), run: required("run") },
+				policy,
+				controller.signal,
+			);
+		} finally {
+			// Let the collector finish journal cleanup first. A disconnected client may never drain stdout.
+			if (controller.signal.aborted) process.exit(process.exitCode);
+		}
+		return;
 	}
 	const resume = command === "resume";
 	const iterator = events(policy, {
