@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import {
 	mkdtempSync,
@@ -96,7 +97,7 @@ function install(t) {
 		const lines = jsonLines(result.stdout);
 		return { requests, report: lines.at(-1), lines };
 	}
-	return { cwd, execute };
+	return { cwd, execute, cli, mock };
 }
 
 function assertArchive(report, store, inventory = expected) {
@@ -654,4 +655,159 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 				JSON.stringify(report).includes(table),
 		);
 	});
+});
+
+test("installed MCP matches the CLI on a synthetic archive", {
+	timeout: 30000,
+}, async (t) => {
+	const { cwd, execute, cli, mock } = install(t);
+	writeFileSync(join(cwd, "config.json"), JSON.stringify(config));
+	const { report } = execute([
+		"collect",
+		"--config",
+		"config.json",
+		"--store",
+		join(cwd, "cli-store"),
+		"--run",
+		"first",
+	]);
+	const log = join(cwd, "requests.jsonl");
+	writeFileSync(log, "");
+	const child = spawn(
+		process.execPath,
+		[
+			"--import",
+			mock,
+			cli,
+			"mcp",
+			"--config",
+			"config.json",
+			"--store",
+			join(cwd, "mcp-store"),
+			"--run",
+			"fixed",
+		],
+		{
+			cwd,
+			env: { ...process.env, ARCHIVE_PHASE: "normal" },
+			stdio: ["pipe", "pipe", "pipe"],
+		},
+	);
+	let stderr = "";
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	const lines = createInterface({ input: child.stdout });
+	const pending = new Map();
+	let id = 0;
+	lines.on("line", (line) => {
+		try {
+			const message = JSON.parse(line);
+			const waiter = pending.get(message.id);
+			if (waiter) {
+				pending.delete(message.id);
+				if (message.error)
+					waiter.reject(new Error(JSON.stringify(message.error)));
+				else waiter.resolve(message.result);
+			}
+		} catch (error) {
+			for (const waiter of pending.values()) waiter.reject(error);
+			pending.clear();
+		}
+	});
+	const fail = (error) => {
+		for (const waiter of pending.values()) waiter.reject(error);
+		pending.clear();
+	};
+	child.on("error", fail);
+	child.on("exit", (code) => fail(new Error(`MCP exited ${code}: ${stderr}`)));
+	t.after(() => {
+		lines.close();
+		child.kill();
+	});
+	const send = (method, params, notification = false) => {
+		const request = { jsonrpc: "2.0", method, params };
+		if (notification) {
+			child.stdin.write(`${JSON.stringify(request)}\n`);
+			return;
+		}
+		request.id = ++id;
+		return new Promise((resolve, reject) => {
+			pending.set(id, { resolve, reject });
+			child.stdin.write(`${JSON.stringify(request)}\n`);
+		});
+	};
+	const call = (name, args) => send("tools/call", { name, arguments: args });
+	const value = async (name, args) => {
+		const result = await call(name, args);
+		assert.ok(!result.isError, JSON.stringify(result));
+		assert.ok(result.structuredContent);
+		const data = result.structuredContent;
+		const serialized = JSON.stringify(data);
+		assert.ok(!serialized.includes(cwd));
+		assert.ok(!serialized.includes('"fixed"'));
+		return data;
+	};
+	await send("initialize", {
+		protocolVersion: "2025-11-25",
+		capabilities: {},
+		clientInfo: { name: "synthetic-test", version: "1" },
+	});
+	send("notifications/initialized", {}, true);
+	const listed = await send("tools/list", {});
+	assert.ok(listed.tools.length > 0);
+	assert.equal(
+		(await call("collection", { maxRequests: 999999 })).isError,
+		true,
+	);
+	assert.equal(readFileSync(log, "utf8"), "");
+	const { job } = await value("collection", {});
+	assert.notEqual(job, "fixed");
+	assert.equal(
+		(await call("collect", { job, maxRequests: 999999 })).isError,
+		true,
+	);
+	assert.equal(readFileSync(log, "utf8"), "");
+	const collected = await value("collect", { job });
+	for (const key of [
+		"coverage",
+		"discovery",
+		"acquisition",
+		"acquired",
+		"requests",
+		"bytes",
+		"pending",
+	])
+		assert.equal(collected[key], report[key], key);
+	const items = [];
+	let start = 0;
+	do {
+		const page = await value("inspect", { job, start });
+		assert.ok(page.items.length <= 16);
+		items.push(...page.items);
+		start = page.nextStart;
+	} while (start !== null);
+	assert.equal(items.length, report.items.length);
+	assert.deepEqual(
+		items.map(({ hash: digest, bytes }) => [digest, bytes]).sort(),
+		report.items.map(({ hash: digest, bytes }) => [digest, bytes]).sort(),
+	);
+	for (const item of items) {
+		const chunks = [];
+		let offset = 0;
+		do {
+			const page = await value("read", {
+				artifact: item.artifact,
+				start: offset,
+				limit: 5,
+			});
+			chunks.push(Buffer.from(page.base64, "base64"));
+			offset = page.nextStart;
+		} while (offset !== null);
+		const bytes = Buffer.concat(chunks);
+		assert.equal(bytes.length, item.bytes);
+		assert.equal(hash(bytes), item.hash);
+	}
+	const verified = await value("verify", { job });
+	assert.equal(verified.ok, true);
 });

@@ -58,24 +58,30 @@ export function blobPath(store: string, hash: string) {
 	if (!validHash(hash)) throw new Error("Invalid digest");
 	return join(store, "blobs", "sha256", hash.slice(0, 2), hash);
 }
-export function intact(store: string, item: Artifact) {
+export function matchesDigest(
+	fd: number,
+	item: Pick<Artifact, "hash" | "bytes">,
+) {
 	const hash = createHash("sha256");
 	const buf = Buffer.alloc(65536);
 	let bytes = 0;
+	for (;;) {
+		const size = readSync(fd, buf, 0, buf.length, bytes);
+		if (!size) break;
+		bytes += size;
+		if (bytes > item.bytes) return false;
+		hash.update(buf.subarray(0, size));
+	}
+	return bytes === item.bytes && hash.digest("hex") === item.hash;
+}
+export function intact(store: string, item: Artifact) {
 	try {
 		const fd = openSync(blobPath(store, item.hash), "r");
 		try {
-			for (;;) {
-				const size = readSync(fd, buf);
-				if (!size) break;
-				bytes += size;
-				if (bytes > item.bytes) return false;
-				hash.update(buf.subarray(0, size));
-			}
+			return matchesDigest(fd, item);
 		} finally {
 			closeSync(fd);
 		}
-		return bytes === item.bytes && hash.digest("hex") === item.hash;
 	} catch {
 		return false;
 	}

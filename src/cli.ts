@@ -14,6 +14,7 @@ const usage = `agent-fetch — collect and verify web publications
   agent-fetch collect --config collection.json [--run NAME]
   agent-fetch map     --config collection.json [--run NAME]
   agent-fetch resume  --config collection.json --run NAME
+  agent-fetch mcp     --config collection.json --store DIR --run NAME
   agent-fetch list    [--store DIR]
   agent-fetch inspect --run NAME
   agent-fetch diff    --from OLD --to NEW
@@ -83,6 +84,7 @@ async function main() {
 	const [command] = positionals;
 	const allowed: Record<string, string[]> = {
 		extract: ["file", "base"],
+		mcp: ["config", "store", "run"],
 		list: ["store"],
 		plan: ["config", "url"],
 		collect: ["store", "config", "url", "run", "quiet"],
@@ -98,7 +100,9 @@ async function main() {
 		Object.keys(values).some((k) => !allowed[command].includes(k))
 	)
 		throw new Error("Unknown command or option. See agent-fetch --help");
-	function required(name: "file" | "base" | "run" | "from" | "to" | "config") {
+	function required(
+		name: "store" | "file" | "base" | "run" | "from" | "to" | "config",
+	) {
 		const value = values[name];
 		if (!value) throw new Error(`Missing --${name}`);
 		return value;
@@ -144,6 +148,17 @@ async function main() {
 		process.exitCode = 143;
 		controller.abort();
 	});
+	if (command === "mcp") {
+		const { serve } = await import("./mcp.js");
+		controller.signal.addEventListener("abort", () => process.stdin.destroy(), {
+			once: true,
+		});
+		return serve(
+			{ store: required("store"), run: required("run") },
+			policy,
+			controller.signal,
+		);
+	}
 	const resume = command === "resume";
 	const iterator = events(policy, {
 		store,
