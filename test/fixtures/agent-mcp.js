@@ -41,11 +41,22 @@ https.Agent.prototype.createConnection = (options) => {
 			done();
 			if (!request.includes("\r\n\r\n")) return;
 			const path = /^GET (\S+) HTTP\/1\.1/.exec(request)?.[1];
-			const robots = path === "/robots.txt";
+			if (phase === "rules-redirect" && path === "/robots.txt") {
+				trace({ event: "request", host: options.servername, path, bytes: 0 });
+				this.push(
+					"HTTP/1.1 302 Found\r\nLocation: /media/rules.txt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+				);
+				this.push(null);
+				return;
+			}
+			const robots = path === "/robots.txt" || path === "/media/rules.txt";
 			assert.ok(robots || /^\/[a-z]+\.csv$/.test(path), path);
-			const body = robots
-				? "User-agent: *\nDisallow:\n"
-				: `name,count\n${path},7\n`;
+			const body =
+				path === "/media/rules.txt"
+					? "User-agent: *\nDisallow: /blocked.csv\n"
+					: robots
+						? "User-agent: *\nDisallow:\n"
+						: `name,count\n${path},7\n`;
 			const type = robots ? "text/plain" : "text/csv";
 			const bytes = Buffer.byteLength(body);
 			this.push(

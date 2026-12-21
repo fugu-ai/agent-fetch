@@ -413,6 +413,38 @@ function operatorFor(job, options = {}) {
 	});
 }
 
+test("agent rules redirects recheck operator scope at every hop", async (t) => {
+	for (const location of [
+		"/private/rules.txt",
+		"/docs/a%2Fb",
+		mirror + "/docs/rules.txt",
+	]) {
+		await t.test(location, async (t) => {
+			const { job, requests } = fixture(t, (url) => ({
+				status: 302,
+				headers: {
+					location: url.endsWith("/robots.txt") ? "/docs/rules" : location,
+				},
+			}));
+			const operator = operatorFor(job, {
+				origins: [archive, mirror],
+				paths: { [archive]: ["/docs"] },
+			});
+			const report = await agentRun(operator, {
+				kind: "fetch",
+				url: archive + "/docs/report.pdf",
+			});
+			assert.deepEqual(requests, [
+				archive + "/robots.txt",
+				archive + "/docs/rules",
+			]);
+			assert.equal(report.gaps[0].reason, "DENIED_URL");
+			assert.equal(report.items.length, 0);
+			assert.equal(agentBudget(operator).requests, 2);
+		});
+	}
+});
+
 test("agent paths constrain discoveries and redirects while allowing the rules lookup", async (t) => {
 	const { job, requests } = fixture(t, (url) => {
 		if (url.endsWith("/robots.txt")) return { status: 404 };

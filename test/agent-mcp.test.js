@@ -176,6 +176,25 @@ const idle = (client) =>
 		return status.active === false && status;
 	}, "acquisition slot to be released");
 
+test("agent stdio follows a same-origin rules redirect and applies the result to the original site", async (t) => {
+	const box = workspace(t);
+	const client = box.start("rules-redirect");
+	await client.initialize();
+	const report = await client.tool("collect", {
+		seeds: [urls("first").url, urls("blocked").url],
+	});
+	assert.deepEqual(
+		box.requests().map((r) => r.path),
+		["/robots.txt", "/media/rules.txt", "/first.csv"],
+	);
+	assert.equal(report.acquired, 1);
+	assert.equal(report.requests, 3);
+	const snapshot = await client.tool("inspect", { run: report.run });
+	assert.ok(snapshot.evidence.some((g) => g.reason === "ROBOTS_DENIED"));
+	assert.equal((await idle(client)).budget.requests, 3);
+	await client.close();
+});
+
 test("agent stdio services control frames and cancels a transfer after a committed item", {
 	timeout: 20_000,
 }, async (t) => {

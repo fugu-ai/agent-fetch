@@ -168,12 +168,15 @@ export class Network {
 					const inScope =
 						p.origins.includes(u.origin) ||
 						((!p.operator || !listing) && p.documentOrigins.includes(u.origin));
+					// Only the canonical rules URL is exempt from path restrictions.
+					// Alternate rules locations must stay on the original authority.
+					const rulesRoot = isRules && u.href === `${u.origin}/robots.txt`;
 					const allowed =
 						inScope &&
 						(!p.operator ||
-							(isRules
-								? u.href === `${u.origin}/robots.txt`
-								: allowedPath(p.operator, u)));
+							rulesRoot ||
+							((!isRules || u.origin === robotsOrigin) &&
+								allowedPath(p.operator, u)));
 					if (!allowed) admission(u, ctx, "refused", "DENIED_URL");
 					return allowed;
 				},
