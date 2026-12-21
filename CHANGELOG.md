@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Opt in to direct MP4, ID3-tagged MP3 and WAV collection with `directMedia`. Existing configurations keep their stored policy identity. Enabled runs require a reader that understands the new policy to resume.
+- Add an optional, separately installed HTML and PDF converter with process isolation and independent conversion results. The collector retains the original regardless of conversion outcome.
+- Add a reproducible offline comparison of static discovery channels and check direct dialing under proxy environment settings.
+
 ## 0.6.0
 
 - **Import migration** — Use `@fugu-ai/agent-fetch`, `@fugu-ai/agent-fetch/collector` and `@fugu-ai/agent-fetch/extraction`. The executable remains `agent-fetch`. Publishing stays disabled.

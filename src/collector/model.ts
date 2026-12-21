@@ -22,6 +22,7 @@ export type Reference = Edge & {
 	decision: "queued" | "duplicate" | "outside" | "pruned" | "candidate";
 };
 export type Artifact = {
+	mediaType?: string;
 	url: string;
 	finalUrl: string;
 	hash: string;
@@ -371,6 +372,7 @@ export function displayItem(item: Artifact) {
 		bytes,
 		fetchedAt,
 		validated: !!validated,
+		...(item.mediaType && { mediaType: item.mediaType }),
 		conflicts: item.conflicts ?? [],
 	};
 }
