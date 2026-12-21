@@ -1,31 +1,143 @@
 # agent-fetch
 
-A bounded HTTP(S) GET for agents on Node.js 22+ (ES modules, TypeScript declarations, zero runtime dependencies). The caller decides which URLs an agent may visit.
+Collect original web documents, keep their discovery history and compare snapshots from the command line or Node.js. A small standalone HTTP client enforces your URL policy at every hop. No runtime packages, background services or browser installation.
 
-Build locally with `npm ci --min-release-age=2` in this checkout. In the consuming project run `npm install --min-release-age=2 /path/to/agent-fetch`.
+## Try it locally
 
-```js
-import { allowOrigins, safeFetch } from "agent-fetch";
-const allow = allowOrigins(["https://example.org"]);
-const result = await safeFetch("https://example.org/", {
-  allow,
-  maxBytes: 256_000,
-  timeoutMs: 5_000,
-});
-console.log(result.status, result.url, result.address);
-console.log(result.headers["content-type"]);
-console.log(result.body.toString("utf8"));
+Use Node 22.13+ with `node:sqlite` for collection. The HTTP client and offline extraction work on Node 22+. The project is ESM with TypeScript declarations. Use this checkout or a local tarball. The registry name is ambiguous and this package is marked private.
+
+```sh
+npm ci --min-release-age=2
+node dist/cli.js --help
+node dist/cli.js plan --url https://example.org/archive
+printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-## Contract
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.3.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
-- `allowOrigins` accepts exact web origins. Scheme matters. Subdomains require separate entries. For shared hosts supply your own synchronous `(url: URL) => boolean` that checks origin and path. Only literal `true` admits a hop.
-- Every hop, including up to five redirects, requires HTTP or HTTPS, a default port, no credentials and fresh permission before DNS. By default, a missing answer or any non-global address rejects the request. Set `mixedAddresses: "skip"` to discard non-global addresses from a mixed answer. An entirely disallowed answer always fails. Literal IPs get the same address check. IPv6 is limited to global unicast space with additional special ranges excluded.
-- Each hop uses one lookup. Distinct approved IPs are tried in resolver order. A failed TCP connection can advance to the next address. Each dial gets an equal share of the time remaining for untried addresses, so a stalled first dial leaves room for fallback. Host and TLS verification use the requested authority. The response's `address` is the pinned IP of the final hop.
-- Once TCP connects, TLS failures, response errors and HTTP statuses are final. No connection pooling or replay after connection.
-- One deadline (10 seconds by default) covers lookup through final body. The OS may finish a lookup after timeout, but the result is discarded. The final body is a raw Buffer capped at 2 MiB by default. Oversize responses reject. HTTP errors such as 404 return their status and body.
-- The client requests identity encoding. It does not decompress, run JavaScript, store cookies, retry HTTP requests, rate-limit, authenticate, or determine issuer ownership. Treat all content as untrusted. Bound any subsequent decoding separately. IP checks cannot identify private services routed through public addresses.
+## Collect an archive
 
-Run `npm test` for offline tests and `npm run lint` for type and lint checks. See the [egress guard review](GUARD-COVERAGE.md) for the checklist, tested guarantees and integration limits.
+For a single approved origin, use `agent-fetch collect --url https://example.org/archive --run first`. This permits traversal of that **entire origin** within the configured limits. For multiple sources, write a JSON configuration. Replace these example addresses with sources you have permission to collect.
+
+```json
+{
+  "origins": ["https://example.org", "https://news.example.org"],
+  "documentOrigins": ["https://files.example.org"],
+  "seeds": ["https://example.org/archive/"],
+  "feeds": ["https://news.example.org/releases.json"],
+  "embedded": true,
+  "sitemap": "skip",
+  "maxRequests": 100,
+  "maxDepth": 3,
+  "delayMs": 500
+}
+```
+
+```sh
+agent-fetch plan --config collection.json
+agent-fetch map --config collection.json --run preview
+agent-fetch collect --config collection.json --run first --quiet
+agent-fetch list
+agent-fetch inspect --run first
+agent-fetch verify --run first
+agent-fetch collect --config collection.json --run second --quiet
+agent-fetch diff --from first --to second
+```
+
+- `plan` validates the settings without fetching. A discovered URL never grants permission. Each allowed origin includes a scheme. Put shared file hosts in `documentOrigins` to prevent traversal of their pages.
+- `map` reads listings and records document candidates. It skips recognized document links. A page URL may still return a file, in which case map records a gap and discards the bytes.
+- `collect` emits JSON Lines with a run ID, progress events and a final report. Omit `--run` to generate an ID. Use `--quiet` for just the report. Both modes persist progress before emitting it.
+- Press Ctrl-C to interrupt. Run `agent-fetch resume --config collection.json --run first` to continue pending work with the same configuration. Completed work, spent limits and failed outcomes remain recorded. Start a new run for a new attempt or a larger budget.
+- `list` finds runs. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run.
+- `diff` compares requested document URLs and hashes. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following the baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
+
+### Read the report
+
+A command can succeed with incomplete coverage. Check `coverage` in the final JSON. COMPLETE means the configured traversal exhausted its work with no known gaps. PARTIAL means a known gap or pending work. UNKNOWN means the available evidence was insufficient, such as an ambiguous empty feed. These states say nothing about sources outside the configured traversal or links the parser could not recognize.
+
+If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. HTTP access restrictions are recorded. No cookies, login, challenge solving or form submission.
+
+### Scope and limits
+
+| Option | Default | Meaning |
+| --- | ---: | --- |
+| `maxRequests` | 100 | Includes robots, redirects, conditional requests and failed attempts |
+| `maxBytes` | 128 MiB | Cumulative HTTP payload budget, specified in bytes |
+| `maxFileBytes` | 32 MiB | Per document |
+| `maxPageBytes` | 4 MiB | Page parsing and sitemap inflation limit |
+| `maxDocuments` | 100 | Acquired document references |
+| `maxEdges` | 10,000 | Discovery edges, including duplicates |
+| `maxDepth` | 3 | Link depth from a seed at depth zero. Documents are leaves |
+| `timeoutMs` | 300,000 | Active collection time budget across restarts |
+| `requestTimeoutMs` | 30,000 | Per transfer including admission and redirects |
+| `delayMs` | 500 | Minimum spacing per origin. Collection is serial |
+| `robotsUnavailable` | allow | Set to deny for stricter handling of 4xx robots responses. 429 and server failures stop access |
+| `sitemap` | skip | include or only. Explicit feeds run in either mode |
+| `maxSitemaps` / `maxSitemapDepth` | 16 / 3 | File and nesting caps |
+| `embedded` | false | Look for supported JSON data in HTML |
+| `expectedSha256` | {} | Map of requested document URLs to expected lowercase hex digests. Mismatches are rejected before publication |
+
+The collector loads robots through the same client, applies the original authority's rules, caches within the job for 24 hours, and observes crawl delays and retry instructions. Long waits may leave pending work for resume. It makes at most four dial attempts per hop. A page of unknown type may be staged up to the larger of the file and page limits, then checked against the detected type. Payload accounting excludes protocol overhead. A crash with a live reservation charges its full byte allowance once.
+
+### Local data
+
+Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The SQLite journal holds full request URLs, raw references, robots data, validators and extraction context. Use public URLs without credentials or signed query tokens. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
+
+- `collection.sqlite` is the authoritative append-only event history. One writer owns the store at a time. Readers use snapshots.
+- `runs/<run>/manifest.jsonl` is regenerated from that history on clean exit. After a hard kill, use inspect or resume.
+- `blobs/sha256/<first-two-hex>/<digest>` holds immutable originals. Download into staging, hash and sync, publish by exclusive hard link, then commit the reference. Identical bytes share a blob. Use a local filesystem with hard links and SQLite locking.
+- Stale transfer parts are cleaned on restart. A crash after publication can leave an unreferenced blob. It can be reused after verification and is never automatically deleted. Process interruptions are tested. Power-loss durability depends on the filesystem.
+
+Direct document revisits may send an ETag or Last-Modified validator after the prior blob verifies. Validators stay on the original request. A successful 304 is followed by an unconditional refresh on the next comparable run.
+
+## Library
+
+```js
+import { allowOrigins, safeFetch, streamFetch } from "agent-fetch";
+import { createWriteStream } from "node:fs";
+
+const allow = allowOrigins(["https://example.org"]);
+const page = await safeFetch("https://example.org/", {
+  allow, maxBytes: 256_000, timeoutMs: 5_000,
+  signal: AbortSignal.timeout(5_000),
+});
+console.log(page.status, page.bytes, page.redirects.length);
+
+const sink = createWriteStream("download.part", { flags: "wx" });
+const transfer = await streamFetch("https://example.org/guide.pdf", sink, {
+  allow, maxBytes: 32 * 1024 * 1024,
+});
+console.log(transfer.status, transfer.bytes);
+```
+
+The client returns HTTP errors as responses. Validate status and content before using bytes. A sink can contain partial or error content. The client ends the sink on success and destroys it on failure. The caller owns cleanup and publication. Use the collector for managed storage.
+
+- `allow` is mandatory, synchronous and must return literal true. Every hop must use HTTP(S), a default port and no URL credentials. When origin scope is too broad, supply a path-aware predicate. Optional async `admit(url, context)` can deny or reserve a hop before DNS under the same deadline. Return true, false or an object with a synchronous `release()`.
+- One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. `maxDials` and `maxLookups` optionally bound attempts and outstanding module-local system lookups. Timed-out OS lookups can finish later.
+- Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
+- One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.
+- The default identifier is `agent-fetch/<version>`. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
+
+```js
+import { collect, verify } from "agent-fetch/collector";
+const report = await collect({
+  seeds: ["https://example.org/archive/"],
+  origins: ["https://example.org"],
+}, { store: ".agent-fetch" });
+console.log(report.coverage, report.gaps);
+console.log(verify({ store: ".agent-fetch", run: report.run }));
+```
+
+The collector exports `plan`, `events` (an async generator), `collect`, `list`, `inspect`, `diff` and `verify`. Use `map: true` or `resume: true` in collection options. SQLite, file operations and parsing are synchronous. Use a separate process for latency-sensitive applications.
+
+### Offline extraction
+
+`agent-fetch/extraction` exports `decodeBody`, `extractLinks`, `extractFeed`, `extractSitemap`, `extractEmbedded`, `parseRobots`, `isDocumentUrl` and `classifyResponse`. Extractors return edges and gaps. They support ordinary HTML links, JSON Feed, RSS 2.0, Atom, simple XML sitemaps including gzip, JSON-LD media fields and Next.js JSON attachment arrays. The token reader has a limited entity table and no DOM repair or full XML validation. File classification uses bounded prefix evidence. A recognized type does not prove the entire file is valid.
+
+For saved HTML, run `agent-fetch extract --file page.html --base https://example.org/archive/`. It reads up to 4 MiB, returns candidate links and a source digest, and never executes page code. Links rewritten by a browser during saving may differ from the original references.
+
+## Verification
+
+Run `npm run verify` for type checking, lint, the offline archive fixture, regression tests and a clean package installation. `npm run test:tls` additionally needs OpenSSL and permission to bind loopback. See [tested guarantees and deployment limits](GUARD-COVERAGE.md).
 
 [MITNC-1.0](LICENSE)

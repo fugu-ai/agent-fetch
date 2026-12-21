@@ -21,10 +21,29 @@ JS
 npm run lint
 npm test
 npm pack --ignore-scripts --offline --pack-destination "$tmp" --silent
+tar -tzf "$tmp"/*.tgz > "$tmp/actual"
+node - "$tmp/actual" <<'JS'
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const files = ["LICENSE", "README.md", "package.json"];
+for (const file of fs.readdirSync("src", {recursive: true})) {
+  if (!file.endsWith(".ts")) continue;
+  const stem = file.slice(0, -3);
+  files.push(`dist/${stem}.js`, `dist/${stem}.d.ts`);
+}
+const actual = fs.readFileSync(process.argv[2], "utf8").trim().split("\n");
+assert.deepEqual(actual.sort(), files.map(name => "package/" + name).sort());
+JS
 (
   cd "$tmp"
   npm install --min-release-age=2 --offline --ignore-scripts --no-audit --no-fund ./*.tgz
-  node --input-type=module -e "import 'agent-fetch'"
+  node --input-type=module -e "import 'agent-fetch'; import 'agent-fetch/collector'; import 'agent-fetch/extraction'"
+  node_modules/.bin/agent-fetch --version | grep -Fx "agent-fetch/$version"
+  node_modules/.bin/agent-fetch plan --url https://example.org >/dev/null
   test -s node_modules/agent-fetch/dist/index.d.ts
   test -s node_modules/agent-fetch/LICENSE
 )
+
+cp scripts/consumer.mts "$tmp/consumer.mts"
+node_modules/.bin/tsc --module nodenext --target ES2022 --strict --noEmit \
+  --typeRoots "$PWD/node_modules/@types" "$tmp/consumer.mts"

@@ -1,6 +1,6 @@
 {
   "name": "agent-fetch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,6 +10,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./collector": {
+      "types": "./dist/collector/index.d.ts",
+      "import": "./dist/collector/index.js"
+    },
+    "./extraction": {
+      "types": "./dist/extraction/index.d.ts",
+      "import": "./dist/extraction/index.js"
     }
   },
   "files": [
@@ -19,12 +27,17 @@
     "build": "tsc",
     "prepare": "npm run build",
     "lint": "tsc --noEmit && biome lint src test",
-    "test": "npm run build && node --test test/*.test.js"
+    "test": "npm run build && node --test test/*.test.js",
+    "test:tls": "npm run build && AGENT_FETCH_TLS_TEST=1 node --test test/tls.test.js",
+    "verify": "bash scripts/check.sh"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.9.3"
   },
-  "license": "SEE LICENSE IN LICENSE"
+  "license": "SEE LICENSE IN LICENSE",
+  "bin": {
+    "agent-fetch": "dist/cli.js"
+  }
 }

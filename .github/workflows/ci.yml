@@ -28,3 +28,5 @@ jobs:
       - run: npm ci --min-release-age=2 --ignore-scripts --no-audit
       - name: Check version, lint, types, tests and installed packages
         run: bash scripts/check.sh
+      - name: Verify local TLS handshakes with ephemeral certificates
+        run: npm run test:tls
