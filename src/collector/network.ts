@@ -6,6 +6,7 @@ import {
 	type FetchOptions,
 	type FetchMetadata,
 	type ResponseInfo,
+	type HopContext,
 } from "../index.js";
 import { parseRobots } from "../extraction/index.js";
 import type { Event, State, Work, Artifact } from "./model.js";
@@ -42,6 +43,7 @@ export class Network {
 		status?: number,
 		error?: string,
 		nextAt?: number,
+		redirectDecision?: "refused",
 	) {
 		const hop = this.state.active;
 		if (hop)
@@ -52,6 +54,7 @@ export class Network {
 				status,
 				error,
 				nextAt,
+				redirectDecision,
 			});
 	}
 	private async reserve(
@@ -93,10 +96,33 @@ export class Network {
 		let admissionError: unknown;
 		let status: number | undefined;
 		let cooldown: number | undefined;
+		const admission = (
+			url: URL,
+			ctx: HopContext,
+			decision: "approved" | "refused" | "deferred",
+			reason?: string,
+		) => {
+			this.record({
+				type: "admission",
+				purpose,
+				url: url.href,
+				hop: ctx.hop,
+				from: ctx.from,
+				redirectStatus: ctx.redirectStatus,
+				decision,
+				reason,
+			});
+		};
 		try {
 			const meta = await execute({
-				allow: (u) =>
-					p.origins.includes(u.origin) || p.documentOrigins.includes(u.origin),
+				allow: (u, ctx) => {
+					if (ctx.hop) this.settle(0, ctx.redirectStatus);
+					const allowed =
+						p.origins.includes(u.origin) ||
+						p.documentOrigins.includes(u.origin);
+					if (!allowed) admission(u, ctx, "refused", "DENIED_URL");
+					return allowed;
+				},
 				signal,
 				timeoutMs,
 				purpose,
@@ -113,7 +139,6 @@ export class Network {
 				admit: async (u, ctx) => {
 					try {
 						ctx.signal.throwIfAborted();
-						if (ctx.hop) this.settle(0, ctx.redirectStatus);
 						const rules = isRules
 							? undefined
 							: await this.rules(u.origin, ctx.signal);
@@ -126,8 +151,26 @@ export class Network {
 							ctx.signal,
 							rules?.crawlDelayMs ?? 0,
 						);
+						admission(u, ctx, "approved");
 						return true;
 					} catch (e) {
+						if (ctx.signal.aborted) return false;
+						const reason =
+							e instanceof Deferred
+								? "RETRY_LATER"
+								: e instanceof Refusal || e instanceof Stop
+									? e.message
+									: e instanceof FetchError
+										? e.code
+										: "FAILED";
+						admission(
+							u,
+							ctx,
+							e instanceof Deferred || e instanceof Stop
+								? "deferred"
+								: "refused",
+							reason,
+						);
 						admissionError = e;
 						return false;
 					}
@@ -137,12 +180,15 @@ export class Network {
 			return meta;
 		} catch (err) {
 			const error = admissionError ?? err;
+			const redirectStatus =
+				err instanceof FetchError ? err.redirectStatus : undefined;
 			if (this.state.active?.purpose === purpose)
 				this.settle(
 					err instanceof FetchError ? err.wireBytes : 0,
-					status,
+					redirectStatus ?? status,
 					err instanceof FetchError ? err.code : "FAILED",
 					cooldown,
+					redirectStatus ? "refused" : undefined,
 				);
 			throw error;
 		}

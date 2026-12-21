@@ -13,7 +13,7 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.3.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.4.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 ## Collect an archive
 
@@ -49,11 +49,18 @@ agent-fetch diff --from first --to second
 - `collect` emits JSON Lines with a run ID, progress events and a final report. Omit `--run` to generate an ID. Use `--quiet` for just the report. Both modes persist progress before emitting it.
 - Press Ctrl-C to interrupt. Run `agent-fetch resume --config collection.json --run first` to continue pending work with the same configuration. Completed work, spent limits and failed outcomes remain recorded. Start a new run for a new attempt or a larger budget.
 - `list` finds runs. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run.
-- `diff` compares requested document URLs and hashes. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following the baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
+- `diff` compares requested document URLs and hashes. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following a complete baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
 
 ### Read the report
 
 A command can succeed with incomplete coverage. Check `coverage` in the final JSON. COMPLETE means the configured traversal exhausted its work with no known gaps. PARTIAL means a known gap or pending work. UNKNOWN means the available evidence was insufficient, such as an ambiguous empty feed. These states say nothing about sources outside the configured traversal or links the parser could not recognize.
+
+The report includes the effective `scope`, observation window (`startedAt` through `updatedAt`), spent budgets and any outstanding `reservedBytes`. The run and each entry in `sources` have the same coverage fields.
+
+- `discovery` describes the listings that were visited. An ambiguous empty listing gives UNKNOWN even on a later page.
+- `acquisition` describes the known documents. It can be COMPLETE while discovery is PARTIAL. In map mode it is null. Check `acquired` for the actual count.
+- `evidence` lists the URL, stage and reason for each distinct gap or pending task. A shared download can affect several sources. The run counts each acquired URL once. An edge keeps its original decision and its current state, including the reason for pruning.
+- The JSON Lines history includes hop admission decisions, redirect status and redacted addresses of requested resources. An invalid target can be refused before admission. In that case the response records the refusal and omits the target.
 
 If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. HTTP access restrictions are recorded. No cookies, login, challenge solving or form submission.
 
@@ -81,8 +88,12 @@ The collector loads robots through the same client, applies the original authori
 
 ### Local data
 
-Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The SQLite journal holds full request URLs, raw references, robots data, validators and extraction context. Use public URLs without credentials or signed query tokens. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
+Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The encrypted SQLite records hold full request URLs, raw references, robots data, validators and extraction context. Use public URLs without credentials or signed query tokens. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
 
+**Upgrade from 0.3.0.** Finish interrupted jobs with the original version before switching. Version 0.4 can list, inspect, verify and compare legacy runs in their original store. Legacy stores remain plaintext and read-only. Replay preserves excess references from older validator runs as budget overruns and treats empty page observations without exhaustion evidence as uncertain. Assign distinct URLs to page and feed sources. Start new jobs in a fresh directory. Budgets, history and comparisons do not cross stores.
+
+- New stores require a local filesystem supporting Unix file permissions, directory sync, hard links and SQLite locking. A private `collection.key` file (mode `0600`) beside the database protects event payloads with AES-256-GCM. A missing or mismatched key prevents reads and resume. Anyone with both files can read the events. Run IDs, exported manifests and original blobs remain unencrypted.
+- Stop writers before backup. Preserve the complete store, including SQLite side files and blobs. Keep a separate protected backup of the matching key. Restore that key with its original permissions before opening the store. A manifest alone cannot resume a job.
 - `collection.sqlite` is the authoritative append-only event history. One writer owns the store at a time. Readers use snapshots.
 - `runs/<run>/manifest.jsonl` is regenerated from that history on clean exit. After a hard kill, use inspect or resume.
 - `blobs/sha256/<first-two-hex>/<digest>` holds immutable originals. Download into staging, hash and sync, publish by exclusive hard link, then commit the reference. Identical bytes share a blob. Use a local filesystem with hard links and SQLite locking.
@@ -112,7 +123,7 @@ console.log(transfer.status, transfer.bytes);
 
 The client returns HTTP errors as responses. Validate status and content before using bytes. A sink can contain partial or error content. The client ends the sink on success and destroys it on failure. The caller owns cleanup and publication. Use the collector for managed storage.
 
-- `allow` is mandatory, synchronous and must return literal true. Every hop must use HTTP(S), a default port and no URL credentials. When origin scope is too broad, supply a path-aware predicate. Optional async `admit(url, context)` can deny or reserve a hop before DNS under the same deadline. Return true, false or an object with a synchronous `release()`.
+- `allow` is mandatory, synchronous and must return literal true. Every hop must use HTTP(S), a default port and no URL credentials. When origin scope is too broad, supply a path-aware predicate. The veto receives the same frozen hop context as a second argument. Optional async `admit(url, context)` can deny or reserve a hop before DNS under the same deadline. Return true, false or an object with a synchronous `release()`.
 - One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. `maxDials` and `maxLookups` optionally bound attempts and outstanding module-local system lookups. Timed-out OS lookups can finish later.
 - Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
 - One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.

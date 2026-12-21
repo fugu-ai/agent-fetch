@@ -50,12 +50,12 @@ export async function admitHop(
 	context.signal.throwIfAborted();
 	if (
 		typeof options.allow !== "function" ||
-		options.allow(new URL(url)) !== true
+		options.allow(new URL(url), Object.freeze(context)) !== true
 	)
 		throw new FetchError("DENIED_URL", "URL denied by allow-list");
 	context.signal.throwIfAborted();
 	if (!options.admit) return;
-	const reservation = await options.admit(new URL(url), Object.freeze(context));
+	const reservation = await options.admit(new URL(url), context);
 	if (reservation === true) return;
 	if (!reservation || typeof reservation.release !== "function")
 		throw new FetchError("DENIED_URL", "URL denied by admission");

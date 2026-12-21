@@ -15,7 +15,7 @@ export type ResponseInfo = {
 	headers: IncomingHttpHeaders;
 };
 export type FetchOptions = {
-	allow: Allow;
+	allow: (url: URL, context: HopContext) => boolean;
 	/** Additional restriction on each otherwise eligible address. */
 	addresses?: (ip: string, url: URL) => boolean;
 	mixedAddresses?: "reject" | "skip";
@@ -63,6 +63,7 @@ export type FetchErrorCode =
 	| "SINK";
 export class FetchError extends Error {
 	override name = "FetchError";
+	redirectStatus?: number;
 	bytes = 0;
 	wireBytes = 0;
 	constructor(

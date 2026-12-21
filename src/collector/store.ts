@@ -17,6 +17,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Writable } from "node:stream";
 import {
+	checkpointKey,
+	openCheckpoint,
+	sealCheckpoint,
+	syncCheckpointKey,
+} from "./checkpoint.js";
+import {
 	type Artifact,
 	type RecordEntry,
 	State,
@@ -130,6 +136,7 @@ export class Stage extends Writable {
 export class Journal {
 	private db: DatabaseSync;
 	private lock?: DatabaseSync;
+	private readonly key?: Buffer;
 	constructor(
 		readonly job: Job,
 		write = false,
@@ -142,17 +149,50 @@ export class Journal {
 		if (write) directory(store);
 		const db = new DatabaseSync(path, { readOnly: !write });
 		this.db = db;
-		if (!write) {
-			db.exec("BEGIN");
-			return;
-		}
 		try {
-			// A separate SQLite write lock survives commits to the journal and is released by the OS on crash.
-			this.lock = new DatabaseSync(join(store, "writer.sqlite"));
-			this.lock.exec("BEGIN IMMEDIATE");
-			db.exec(
-				"PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY,run TEXT NOT NULL,record TEXT NOT NULL); CREATE INDEX IF NOT EXISTS by_run ON events(run,id)",
-			);
+			if (write) {
+				// A separate SQLite write lock survives journal commits and is released on crash.
+				this.lock = new DatabaseSync(join(store, "writer.sqlite"));
+				this.lock.exec("BEGIN IMMEDIATE");
+			} else {
+				db.exec("BEGIN");
+			}
+			const tables = db
+				.prepare(
+					"SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('events','checkpoint_v1')",
+				)
+				.all();
+			if (tables.some((row) => row.name === "checkpoint_v1")) {
+				this.key = checkpointKey(store);
+				const marker = db.prepare("SELECT key_check FROM checkpoint_v1").get();
+				try {
+					if (openCheckpoint(this.key, "", marker?.key_check) !== "")
+						throw new Error("Invalid format marker");
+				} catch {
+					throw new Error("Checkpoint key authentication failed");
+				}
+			} else if (tables.length) {
+				if (write)
+					throw new Error(
+						"Legacy checkpoint is read-only. Select a fresh store to collect.",
+					);
+			} else {
+				if (!write) throw new Error("Collection checkpoint is uninitialized");
+				this.key = checkpointKey(store, true);
+				syncCheckpointKey(store);
+				db.exec(
+					"PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; " +
+						"CREATE TABLE checkpoint_v1 (key_check BLOB NOT NULL); " +
+						"CREATE TABLE events (id INTEGER PRIMARY KEY,run TEXT NOT NULL,record BLOB NOT NULL CHECK(typeof(record)='blob')); " +
+						"CREATE INDEX by_run ON events(run,id)",
+				);
+				db.prepare("INSERT INTO checkpoint_v1(key_check) VALUES(?)").run(
+					sealCheckpoint(this.key, "", ""),
+				);
+				db.exec("COMMIT");
+			}
+			if (!write) return;
+			db.exec("PRAGMA synchronous=FULL");
 			const staging = directory(join(store, "staging"));
 			for (const name of readdirSync(staging))
 				if (/^[0-9a-f-]{36}\.part$/.test(name)) rmSync(join(staging, name));
@@ -168,11 +208,24 @@ export class Journal {
 	private *records(run: string) {
 		for (const row of this.db
 			.prepare("SELECT record FROM events WHERE run=? ORDER BY id")
-			.iterate(run))
-			yield JSON.parse(String(row.record)) as RecordEntry;
+			.iterate(run)) {
+			if (!this.key) {
+				if (typeof row.record !== "string")
+					throw new Error("Invalid legacy checkpoint record");
+				yield JSON.parse(row.record) as RecordEntry;
+				continue;
+			}
+			let json: string;
+			try {
+				json = openCheckpoint(this.key, run, row.record);
+			} catch {
+				throw new Error("Checkpoint record authentication failed");
+			}
+			yield JSON.parse(json) as RecordEntry;
+		}
 	}
 	load(run = this.job.run, optional = false) {
-		const state = new State();
+		const state = new State(!this.key);
 		for (const entry of this.records(run)) state.apply(entry);
 		if (!state.policy && !optional) throw new Error("Unknown run");
 		return state;
@@ -192,9 +245,14 @@ export class Journal {
 			.map((r) => String(r.run));
 	}
 	append(entry: RecordEntry) {
+		if (!this.lock || !this.key) throw new Error("Checkpoint is read-only");
+		const run = this.job.run;
+		const e = entry.event;
+		if (e.type === "acquired" && !intact(this.job.store, e.item))
+			throw new Error("Cannot commit an artifact without an intact blob");
 		this.db
 			.prepare("INSERT INTO events(run,record) VALUES(?,?)")
-			.run(this.job.run, JSON.stringify(entry));
+			.run(run, sealCheckpoint(this.key, run, JSON.stringify(entry)));
 	}
 	export() {
 		const folder = directory(join(this.job.store, "runs", this.job.run));

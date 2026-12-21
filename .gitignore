@@ -1,3 +1,5 @@
 dist/
 node_modules/
 .agent-fetch/
+collection.key
+.collection-key-*.part

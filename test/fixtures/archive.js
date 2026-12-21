@@ -6,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
+import { basename } from "node:path";
 import { Duplex } from "node:stream";
 
 const archive = "archive.example.org";
@@ -168,7 +169,8 @@ if (phase === "published") {
 	const publish = fs.linkSync;
 	fs.linkSync = (from, to) => {
 		publish(from, to);
-		process.kill(process.pid, "SIGKILL");
+		if (/^[a-f0-9]{64}$/.test(basename(to)))
+			process.kill(process.pid, "SIGKILL");
 	};
 }
 if (phase === "cursor") {

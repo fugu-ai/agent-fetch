@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { gzipSync } from "node:zlib";
 import { plan } from "agent-fetch/collector";
 import { Journal, Stage, blobPath } from "../dist/collector/store.js";
-import { State } from "../dist/collector/model.js";
+import { State, summary } from "../dist/collector/model.js";
 import { processWork } from "../dist/collector/discover.js";
 
 const site = "https://example.org";
@@ -182,4 +182,51 @@ test("disk full during a staged write leaves no publishable data", async (t) => 
 	}
 	assert.deepEqual(readdirSync(join(dir, "staging")), []);
 	assert.deepEqual(readdirSync(dir), ["staging"]);
+});
+
+test("a journal cannot commit a reference without matching published bytes", (t) => {
+	const writer = new Journal({ store: workspace(t), run: "missing" }, true);
+	try {
+		assert.throws(
+			() =>
+				writer.append({
+					event: {
+						type: "acquired",
+						url,
+						item: {
+							url,
+							finalUrl: url,
+							hash: "0".repeat(64),
+							bytes: 10,
+							fetchedAt: new Date().toISOString(),
+						},
+					},
+					at: new Date().toISOString(),
+					elapsed: 10,
+				}),
+			/blob/,
+		);
+		assert.deepEqual(writer.runs(), []);
+	} finally {
+		writer.close();
+	}
+});
+
+test("duplicate evidence and gap order do not change per-source coverage", () => {
+	const work = { url, kind: "page", depth: 0 };
+	const missing = { url, reason: "EMPTY_LISTING" };
+	const known = { url, reason: "DEPTH_LIMIT" };
+	let baseline;
+	for (const gaps of [
+		[missing, known],
+		[known, missing, known],
+	]) {
+		const state = start(work);
+		apply(state, { type: "discover", url, gaps, edges: [], next: [] });
+		const report = summary("run", state);
+		assert.equal(report.sources[0].coverage, "PARTIAL");
+		assert.equal(report.sources[0].evidence.length, 2);
+		if (baseline) assert.deepEqual(report.sources, baseline);
+		baseline = report.sources;
+	}
 });

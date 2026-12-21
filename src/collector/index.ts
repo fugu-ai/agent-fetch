@@ -141,6 +141,9 @@ export async function* events(
 				record({
 					type: "gap",
 					url: work.url,
+					refused:
+						error instanceof Refusal ||
+						["DENIED_URL", "DENIED_ADDRESS", "LOCAL_NAME"].includes(error.code),
 					reason: error instanceof Refusal ? error.message : error.code,
 				});
 			}
@@ -217,6 +220,7 @@ export function diff(store: string, from: string, to: string) {
 			db.precedes(ids[priorIndex], to) &&
 			sameScope(a, b) &&
 			sameScope(prior, b) &&
+			a.coverage === "COMPLETE" &&
 			prior.coverage === "COMPLETE" &&
 			b.coverage === "COMPLETE";
 		const previousUrls = new Set(prior?.items.map((i) => i.url));

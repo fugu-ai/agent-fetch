@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Record per-hop admission, redirect outcomes and pruning reasons. Check the original before committing its reference. Report discovery and acquisition coverage per source with the scope and evidence for each gap.
+- Keep ambiguous nested listings uncertain. Require a complete baseline and two comparable complete observations for withdrawal.
+- **Storage migration** — Finish existing jobs on 0.3.0. Legacy stores are read-only in 0.4.0. Select a fresh store for new jobs and preserve its private `collection.key` alongside the SQLite database. The README describes backup and restore.
+
 ## 0.3.0
 
 - Add streaming transfers, typed errors, cancellation, per-hop admission and redirect history. The client now identifies itself as agent-fetch, refuses local-only names and Azure WireServer, and checks declared response sizes early.
