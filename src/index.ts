@@ -1,5 +1,5 @@
 import type { IncomingMessage, OutgoingHttpHeaders } from "node:http";
-import { createRequire } from "node:module";
+import metadata from "../package.json" with { type: "json" };
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import {
@@ -16,8 +16,7 @@ import { limits, transfer } from "./core/transfer.js";
 export * from "./core/contracts.js";
 export { allowOrigins, outstandingLookups } from "./core/policy.js";
 
-const version = createRequire(import.meta.url)("../package.json").version;
-export const defaultUserAgent = `agent-fetch/${version}`;
+export const defaultUserAgent = `agent-fetch/${metadata.version}`;
 
 function headersFor(
 	url: URL,

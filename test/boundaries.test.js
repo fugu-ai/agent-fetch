@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep, isAbsolute } from "node:path";
+import { isBuiltin } from "node:module";
 import test from "node:test";
 import ts from "typescript";
 
@@ -107,8 +108,8 @@ function check(file, source) {
 		}
 		if (
 			fetchCore &&
-			((target && !within(core, target)) ||
-				moduleOrSubpath(spec, manifest.name))
+			!(name === "index.ts" && spec === "../package.json") &&
+			((target && !within(core, target)) || (!target && !isBuiltin(spec)))
 		)
 			fail(node, subject, coreLayer);
 		if (
@@ -117,6 +118,12 @@ function check(file, source) {
 		) {
 			fail(node, subject, conversionLayer);
 		}
+		if (["module", "node:module"].includes(spec))
+			fail(
+				node,
+				subject,
+				"Use static ESM imports so module ownership is visible.",
+			);
 		const builtin = spec.replace(/^node:/, "").split("/")[0];
 		if (Object.hasOwn(transportOwners, builtin)) {
 			const allowedType =
@@ -165,15 +172,15 @@ function check(file, source) {
 		if (adapter && ts.isIdentifier(node) && offlineGlobals.has(node.text)) {
 			fail(node, `Use of "${node.text}"`, offline);
 		}
-		if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-			const expression = node.expression;
-			if (ts.isIdentifier(expression) && networkGlobals.has(expression.text)) {
-				fail(
-					node,
-					`Use of "${expression.text}"`,
-					adapter ? offline : transportLayer,
-				);
-			}
+		if (ts.isIdentifier(node) && networkGlobals.has(node.text)) {
+			const parent = node.parent;
+			const member =
+				parent.name === node &&
+				(ts.isPropertyAccessExpression(parent) ||
+					ts.isMethodDeclaration(parent) ||
+					ts.isPropertyAssignment(parent) ||
+					ts.isMethodSignature(parent));
+			if (!member) fail(node, `Use of "${node.text}"`, transportLayer);
 		}
 		if (
 			(ts.isPropertyAccessExpression(node) ||
@@ -249,7 +256,12 @@ test("boundary diagnostics identify the source and correct dependency owner", ()
 		coreLayer,
 		'import type { Job } from "../collector/index.js"',
 	);
-	rejects("index.ts", coreLayer, 'export * from "./cli.js"');
+	rejects(
+		"index.ts",
+		coreLayer,
+		'import other from "app-layer"',
+		'export * from "./cli.js"',
+	);
 	rejects(
 		"core/transfer.ts",
 		coreLayer,
@@ -272,6 +284,8 @@ test("boundary diagnostics identify the source and correct dependency owner", ()
 		'import http from "http"',
 		'import type { IncomingMessage } from "node:http"',
 		"await fetch(url)",
+		"const send = fetch;",
+		"pages.map(fetch)",
 	);
 	rejects(
 		"core/request.ts",
@@ -289,6 +303,17 @@ test("boundary diagnostics identify the source and correct dependency owner", ()
 		transportLayer,
 		'import { request, type IncomingMessage } from "node:http"',
 	);
+});
+
+test("CommonJS loaders cannot hide dependency ownership", () => {
+	for (const [file, source] of [
+		["index.ts", 'import {createRequire} from "node:module"'],
+		["cli.ts", 'import {createRequire as load} from "node:module"'],
+	])
+		assert.throws(
+			() => check(resolve(root, file), source),
+			/static ESM imports/,
+		);
 });
 
 test("approved dependencies work in each layer", () => {
