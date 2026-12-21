@@ -18,6 +18,7 @@ import {
 	inspect,
 	plan,
 	verify,
+	verifyArchive,
 } from "@fugu-ai/agent-fetch/collector";
 import { parseRobots } from "@fugu-ai/agent-fetch/extraction";
 import { State } from "../dist/collector/model.js";
@@ -310,8 +311,8 @@ test("single acquisition retains the redirected page without discovery and isola
 		report.items[0].hash,
 		createHash("sha256").update(page).digest("hex"),
 	);
-	assert.equal(verify(job).verifiedComplete, true);
-	assert.equal(verify(job).mode, "fetch");
+	assert.equal(verifyArchive(job).verifiedComplete, true);
+	assert.equal(verifyArchive(job).mode, "fetch");
 	await assert.rejects(collect(base, { ...job, resume: true }), /agent store/);
 	for await (const event of agentEvents(operator, {
 		kind: "resume",
@@ -384,7 +385,7 @@ test("a cancelled single run resumes as a single run and never expands its links
 	}))
 		assert.notEqual(event.type, "discover");
 	assert.equal(requests.length, 3);
-	assert.equal(verify(job).verifiedComplete, true);
+	assert.equal(verifyArchive(job).verifiedComplete, true);
 });
 
 test("single acquisition never publishes a substituted page as a document", async (t) => {
