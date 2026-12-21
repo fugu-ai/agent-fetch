@@ -73,7 +73,7 @@ function expand(
 			if (kind !== "page") reasons.add("OUT_OF_SCOPE");
 		} else if (eligible++ >= p.maxEdges) {
 			reasons.add("EDGE_LIMIT");
-			break;
+			continue;
 		} else if (s.map && doc) ref.decision = "candidate";
 		else if (s.seen.has(url) || queued.has(url) || url === parent) {
 			ref.decision = "duplicate";
@@ -166,6 +166,10 @@ export async function processWork(
 				reuse &&
 				response.url === url &&
 				response.redirects.length === 0 &&
+				!response.headers.vary &&
+				(!response.headers.etag || response.headers.etag === reuse.etag) &&
+				(!response.headers["last-modified"] ||
+					response.headers["last-modified"] === reuse.lastModified) &&
 				intact(store, reuse)
 			) {
 				if (s.items.length >= p.maxDocuments)

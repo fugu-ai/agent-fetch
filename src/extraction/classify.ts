@@ -176,18 +176,14 @@ export function classifyResponse({
 	let protocolGate: readonly [AccessGate, string] | undefined;
 	if (status === 401 || (status === 403 && header("www-authenticate").trim()))
 		protocolGate = ["login", "LOGIN"];
+	else if (status === 451) protocolGate = ["uncertain", "LEGAL_RESTRICTION"];
 	else if (status === 402) protocolGate = ["paywall", "PAYWALL"];
 	else if (
 		(!invalidStatus || [403, 429, 503].includes(status)) &&
 		header("cf-mitigated").trim().toLowerCase() === "challenge"
 	)
 		protocolGate = ["challenge", "BOT_CHALLENGE"];
-	const restriction =
-		status === 403
-			? "ACCESS_RESTRICTED"
-			: status === 451
-				? "LEGAL_RESTRICTION"
-				: undefined;
+	const restriction = status === 403 ? "ACCESS_RESTRICTED" : undefined;
 	const scanGate =
 		markup && (!invalidStatus || restriction || [429, 503].includes(status));
 	if (invalidStatus && !protocolGate && !restriction && !scanGate)

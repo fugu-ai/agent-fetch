@@ -79,7 +79,13 @@ test("structural body evidence distinguishes access gates", () => {
 		});
 	}
 	assert.equal(classify(challenge, { status: 403 }).gate, "challenge");
-	assert.equal(classify(declaration, { status: 451 }).gate, "declaration");
+	for (const body of [declaration, '<form><input type="password"></form>']) {
+		assert.equal(classify(body, { status: 451 }).reason, "LEGAL_RESTRICTION");
+	}
+	assert.equal(
+		classify(registration.replace("/account/register", "/account/create")).gate,
+		"registration",
+	);
 	assert.deepEqual(classify(consent + paywall), {
 		kind: "gate",
 		gate: "uncertain",

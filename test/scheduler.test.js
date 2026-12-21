@@ -589,3 +589,41 @@ test("a Vary response forces a full refresh even with a validator", async (t) =>
 	assert.equal(sent.length, 2);
 	assert.doesNotMatch(sent[1], /if-none-match/i);
 });
+test("a 304 with new Vary or contradictory ETag requires fresh bytes", async (t) => {
+	let headers;
+	const { job } = harness(t, (url, raw) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (/if-none-match/i.test(raw)) return { status: 304, headers };
+		return { headers: { ETag: '"current"' }, body: "%PDF-1.7" };
+	});
+	const policy = { ...base, seeds: [`${origin}/report.pdf`] };
+	await collect(policy, job);
+	for (const [run, metadata] of [
+		["vary", { Vary: "Accept" }],
+		["changed", { ETag: '"other"' }],
+	]) {
+		headers = metadata;
+		const result = await collect(policy, { ...job, run });
+		assert.equal(result.requests, 3);
+		assert.equal(result.bytes, 8);
+		assert.equal(result.items[0].validated, false);
+	}
+});
+test("excluded evidence survives exhaustion of the eligible allowance", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					body: '<a href="/a.pdf">A</a><a href="/b.pdf">B</a><a href="https://elsewhere.example/c.pdf">C</a>',
+				},
+	);
+	const report = await collect({ ...base, maxEdges: 1 }, { ...job, map: true });
+	assert.deepEqual(
+		report.edges.map((e) => e.decision),
+		["candidate", "outside"],
+	);
+	assert.deepEqual(report.gaps.map((g) => g.reason).sort(), [
+		"EDGE_LIMIT",
+		"OUT_OF_SCOPE",
+	]);
+});

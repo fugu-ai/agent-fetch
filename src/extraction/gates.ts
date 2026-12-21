@@ -94,11 +94,7 @@ function classifyForm(form: Form, primary: boolean): AccessGate | undefined {
 			controls.has("declaration")
 		)
 			return "declaration";
-		if (
-			["register", "sign-up", "signup"].includes(action) &&
-			controls.has("newPassword") &&
-			controls.has("email")
-		)
+		if (controls.has("newPassword") && controls.has("email"))
 			return "registration";
 	}
 	if (controls.has("password")) return "login";
