@@ -245,6 +245,25 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			assert.deepEqual(diff.added, []);
 			assert.deepEqual(diff.withdrawn, []);
 			assert.deepEqual(diff.unobserved.sort(), older);
+			assert.deepEqual(diff.metadataChanged, [`${files}/2024/report.pdf`]);
+			assert.deepEqual(diff.missing.map((m) => m.url).sort(), older);
+			for (const m of diff.missing) {
+				assert.equal(m.reason, "SOURCE_GAP");
+				assert.deepEqual(m.evidence, [
+					{ url: `${site}/older`, reason: "HTTP_503" },
+				]);
+			}
+			assert.deepEqual(diff.transfer, {
+				from: { requests: first.requests, bytes: first.bytes },
+				to: { requests: second.requests, bytes: second.bytes },
+			});
+			const runs = execute(["list", "--store", store]).report;
+			assert.equal(runs[1].lastAttempted, "second");
+			assert.equal(runs[1].lastSuccessful, "first");
+			assert.deepEqual(
+				execute(["verify", ...args("second")]).report.reconciliation,
+				{ unreferencedBlobs: [], stagingFiles: [] },
+			);
 		},
 	);
 
@@ -415,10 +434,16 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 				execute(["inspect", ...args("cancelled")]).report,
 				report,
 			);
-			assertArchive(
-				execute(["resume", "--config", "config.json", ...args("cancelled")])
-					.report,
-				store,
+			const resumed = execute([
+				"resume",
+				"--config",
+				"config.json",
+				...args("cancelled"),
+			]);
+			assertArchive(resumed.report, store);
+			assert.equal(
+				resumed.report.bytes,
+				report.bytes + resumed.requests.reduce((n, r) => n + r.bytes, 0),
 			);
 		},
 	);
@@ -430,7 +455,10 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			const remaining = new Map(expected);
 			remaining.delete(removed);
 			for (const run of ["absent1", "absent2"]) {
-				const { report } = execute(collect(run), { phase: "retired" });
+				const { report, requests } = execute(collect(run), {
+					phase: "retired",
+				});
+				checkManifest(store, report, requests, remaining, []);
 				assertArchive(report, store, remaining);
 				const { report: diff } = execute([
 					"diff",
@@ -441,6 +469,18 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 					"--to",
 					run,
 				]);
+				assert.deepEqual(diff.missing, [
+					{
+						url: removed,
+						reason:
+							run === "absent1" ? "AWAITING_CONFIRMATION" : "REPEATED_ABSENCE",
+						evidence: [],
+					},
+				]);
+				assert.deepEqual(diff.transfer.to, {
+					bytes: requests.reduce((n, r) => n + r.bytes, 0),
+					requests: requests.length,
+				});
 				assert.deepEqual(diff.withdrawn, run === "absent1" ? [] : [removed]);
 				assert.deepEqual(diff.unobserved, run === "absent1" ? [removed] : []);
 			}
@@ -480,6 +520,16 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			]);
 			assert.deepEqual(report.withdrawn, []);
 			assert.deepEqual(report.unobserved, [`${files}/calendar.pdf`]);
+			assert.equal(report.missing[0].reason, "NON_SEQUENTIAL");
+			const runs = execute(["list", "--store", overlap]).report;
+			assert.deepEqual(
+				runs.map((r) => r.run),
+				["early", "middle", "late"],
+			);
+			for (const run of runs) {
+				assert.equal(run.lastAttempted, "early");
+				assert.equal(run.lastSuccessful, "early");
+			}
 		},
 	);
 

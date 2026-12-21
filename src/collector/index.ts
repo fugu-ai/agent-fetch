@@ -1,3 +1,4 @@
+import { dispatch } from "./schedule.js";
 import { randomUUID } from "node:crypto";
 import { FetchError } from "../index.js";
 import { plan, type CollectionConfig } from "./config.js";
@@ -104,7 +105,7 @@ export async function* events(
 		const network = new Network(state, record, signal, remaining);
 		yield* pending.splice(0);
 		let deferred = false;
-		for (const work of state.queue.values()) {
+		for (const work of dispatch(state)) {
 			try {
 				if (signal.aborted) throw new Stop("INTERRUPTED");
 				if (remaining() <= 0) throw new Stop("TIME_BUDGET");
@@ -185,7 +186,7 @@ export function inspect(job: Job) {
 	return read(job, (_, state) => summary(job.run, state));
 }
 export function verify(job: Job) {
-	return read(job, (_, state) => {
+	return read(job, (db, state) => {
 		const failed = state.items
 			.filter((item) => !intact(job.store, item))
 			.map((item) => ({ url: publicUrl(item.url), hash: item.hash }));
@@ -193,15 +194,62 @@ export function verify(job: Job) {
 			run: job.run,
 			ok: !failed.length,
 			checked: state.items.length,
+			reconciliation: db.reconciliation(),
 			failed,
 		};
 	});
+}
+// Compare sets of recorded link descriptions, ignoring order and scheduling decisions.
+function descriptions(state: State) {
+	const result = new Map<string, Set<string>>();
+	for (const e of state.edges) {
+		const details = result.get(e.url) ?? new Set<string>();
+		details.add(
+			JSON.stringify([
+				e.parent,
+				e.method,
+				e.field,
+				e.title,
+				e.text,
+				e.heading,
+				e.row,
+				e.ariaLabel,
+				e.download,
+				e.type,
+			]),
+		);
+		result.set(e.url, details);
+	}
+	return result;
+}
+
+function causes(before: State, after: State) {
+	// Carry one nearest observed gap down the baseline graph. Direct evidence takes priority.
+	const reasons = new Map<string, { url: string; reason: string }>();
+	for (const { url, reason } of after.gaps)
+		reasons.set(url, { url: publicUrl(url), reason });
+	for (const url of after.queue.keys())
+		reasons.set(url, {
+			url: publicUrl(url),
+			reason: after.stopped ?? "PENDING",
+		});
+	const direct = new Set(reasons.keys());
+	for (const [url, issue] of reasons) {
+		for (const child of before.children.get(url) ?? []) {
+			if (!after.seen.has(child) && !reasons.has(child))
+				reasons.set(child, issue);
+		}
+	}
+	return { direct, reasons };
 }
 export function diff(store: string, from: string, to: string) {
 	return read({ store, run: to }, (db, b) => {
 		const a = db.load(from);
 		const old = new Map(a.items.map((i) => [i.url, i.hash]));
 		const current = new Map(b.items.map((i) => [i.url, i.hash]));
+		const left = descriptions(a),
+			right = descriptions(b);
+		const metadataChanged: string[] = [];
 		const added: string[] = [],
 			changed: string[] = [],
 			unobserved: string[] = [],
@@ -209,6 +257,11 @@ export function diff(store: string, from: string, to: string) {
 		for (const [url, hash] of current) {
 			if (!old.has(url)) added.push(publicUrl(url));
 			else if (hash !== old.get(url)) changed.push(publicUrl(url));
+			else if (
+				JSON.stringify([...(left.get(url) ?? [])].sort()) !==
+				JSON.stringify([...(right.get(url) ?? [])].sort())
+			)
+				metadataChanged.push(publicUrl(url));
 		}
 		const ids = db.runs();
 		const priorIndex = ids.indexOf(to) - 1;
@@ -224,22 +277,60 @@ export function diff(store: string, from: string, to: string) {
 			prior.coverage === "COMPLETE" &&
 			b.coverage === "COMPLETE";
 		const previousUrls = new Set(prior?.items.map((i) => i.url));
-		for (const url of old.keys())
-			if (!current.has(url)) {
-				if (comparable && !previousUrls.has(url))
-					withdrawn.push(publicUrl(url));
-				else unobserved.push(publicUrl(url));
-			}
-		return { from, to, added, changed, unobserved, withdrawn };
+		const dbOrder = db.precedes(from, to);
+		const missing = [];
+		const scopeMatches = sameScope(a, b);
+		const { direct, reasons } = causes(a, b);
+		for (const url of old.keys()) {
+			if (current.has(url)) continue;
+			const confirmed = comparable && !previousUrls.has(url);
+			const issue = scopeMatches ? reasons.get(url) : undefined;
+			let reason: string;
+			if (confirmed) reason = "REPEATED_ABSENCE";
+			else if (!scopeMatches) reason = "SCOPE_CHANGED";
+			else if (issue) reason = direct.has(url) ? "ITEM_GAP" : "SOURCE_GAP";
+			else if (a.coverage !== "COMPLETE" || b.coverage !== "COMPLETE")
+				reason = "INCOMPLETE_COVERAGE";
+			else if (!dbOrder) reason = "NON_SEQUENTIAL";
+			else reason = "AWAITING_CONFIRMATION";
+			const display = publicUrl(url);
+			(confirmed ? withdrawn : unobserved).push(display);
+			missing.push({ url: display, reason, evidence: issue ? [issue] : [] });
+		}
+		const transfer = ({ requests, bytes }: State) => ({ requests, bytes });
+		return {
+			from,
+			to,
+			added,
+			changed,
+			metadataChanged,
+			unobserved,
+			withdrawn,
+			missing,
+			transfer: { from: transfer(a), to: transfer(b) },
+		};
 	});
 }
 
 export function list(store: string) {
 	const db = new Journal({ store, run: "list" });
 	try {
-		return db.runs().map((run) => {
+		const latest = new Map<
+			string,
+			{ lastAttempted: string; lastSuccessful: string | null }
+		>();
+		const history = db.runs("updated").map((run) => {
 			const s = db.load(run);
+			const key = JSON.stringify([s.map, s.policy]);
+			const scans = latest.get(key) ?? {
+				lastAttempted: run,
+				lastSuccessful: null,
+			};
+			scans.lastAttempted = run;
+			if (s.coverage === "COMPLETE") scans.lastSuccessful = run;
+			latest.set(key, scans);
 			return {
+				scans,
 				run,
 				mode: s.map ? "map" : "collect",
 				startedAt: s.startedAt,
@@ -251,6 +342,11 @@ export function list(store: string) {
 				bytes: s.bytes,
 			};
 		});
+		// Return the latest comparable scan IDs even on earlier rows, preserving start order.
+		const order = new Map(db.runs().map((run, i) => [run, i]));
+		return history
+			.sort((a, b) => (order.get(a.run) ?? 0) - (order.get(b.run) ?? 0))
+			.map(({ scans, ...row }) => ({ ...row, ...scans }));
 	} finally {
 		db.close();
 	}

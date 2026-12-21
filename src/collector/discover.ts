@@ -44,13 +44,10 @@ function expand(
 	const queued = new Set<string>();
 	const reasons = new Set(result.gaps);
 	let maps = s.sitemaps;
+	let excluded = s.excludedEdges,
+		eligible = s.edges.length - excluded;
 	for (const edge of result.edges) {
-		if (edges.length + s.edges.length >= p.maxEdges) {
-			reasons.add("EDGE_LIMIT");
-			break;
-		}
 		const ref: Reference = { ...edge, parent, decision: "queued" };
-		edges.push(ref);
 		const { url, kind } = ref;
 		const u = new URL(url);
 		const doc =
@@ -66,9 +63,17 @@ function expand(
 			u.port ||
 			(!p.origins.includes(u.origin) && !p.documentOrigins.includes(u.origin))
 		) {
+			if (excluded++ >= p.maxEdges) {
+				reasons.add("EXCLUDED_EDGE_LIMIT");
+				if (kind !== "page") reasons.add("OUT_OF_SCOPE");
+				continue;
+			}
 			ref.decision = "outside";
 			ref.reason = "OUT_OF_SCOPE";
 			if (kind !== "page") reasons.add("OUT_OF_SCOPE");
+		} else if (eligible++ >= p.maxEdges) {
+			reasons.add("EDGE_LIMIT");
+			break;
 		} else if (s.map && doc) ref.decision = "candidate";
 		else if (s.seen.has(url) || queued.has(url) || url === parent) {
 			ref.decision = "duplicate";
@@ -92,6 +97,7 @@ function expand(
 				...(edge.progress && { progress: edge.progress }),
 			});
 		}
+		edges.push(ref);
 	}
 	const gaps: Gap[] = Array.from(reasons, (reason) => ({
 		url: work.url,
@@ -109,8 +115,15 @@ export async function processWork(
 ): Promise<Event> {
 	const p = s.policy;
 	const { url } = work;
-	function gap(reason: string, stage?: Gap["stage"]): Event {
-		return { type: "gap", url, reason, stage };
+	let conflicts: string[] | undefined;
+	function gap(reason: string, stage?: Gap["stage"]) {
+		return {
+			type: "gap" as const,
+			url,
+			reason,
+			stage,
+			...(conflicts && { conflicts }),
+		};
 	}
 	if (work.kind === "index") {
 		const origin = new URL(url).origin;
@@ -136,33 +149,41 @@ export async function processWork(
 	}
 	if (work.kind === "document" && s.items.length >= p.maxDocuments)
 		return gap("DOCUMENT_LIMIT", "acquisition");
-	const stage = new Stage(store);
+	let stage = new Stage(store);
 	try {
 		const reuse =
 			prior &&
 			prior.finalUrl === url &&
+			prior.varies === false &&
 			!prior.validated &&
 			(prior.etag || prior.lastModified) &&
 			intact(store, prior)
 				? prior
 				: undefined;
-		const response = await network.fetch(work, stage, reuse);
-		const { status, headers, url: finalUrl, fetchedAt } = response;
-		if (
-			status === 304 &&
-			reuse &&
-			finalUrl === url &&
-			response.redirects.length === 0
-		) {
-			if (s.items.length >= p.maxDocuments)
-				return gap("DOCUMENT_LIMIT", "acquisition");
-			if (!intact(store, reuse)) return gap("MISSING_BLOB", "acquisition");
-			return {
-				type: "acquired",
-				url,
-				item: { ...reuse, validated: true, fetchedAt },
-			};
+		let response = await network.fetch(work, stage, reuse);
+		if (response.status === 304) {
+			if (
+				reuse &&
+				response.url === url &&
+				response.redirects.length === 0 &&
+				intact(store, reuse)
+			) {
+				if (s.items.length >= p.maxDocuments)
+					return gap("DOCUMENT_LIMIT", "acquisition");
+				return {
+					type: "acquired",
+					url,
+					item: { ...reuse, validated: true, fetchedAt: response.fetchedAt },
+				};
+			}
+			// A 304 cannot supply an original. Retry once, through normal admission and accounting.
+			const previousStage = stage;
+			stage = new Stage(store);
+			previousStage.dispose();
+			response = await network.fetch(work, stage);
+			if (response.status === 304) return gap("UNMATCHED_304");
 		}
+		const { status, headers, url: finalUrl, fetchedAt } = response;
 		const prefix = stage.prefix();
 		const info = classifyResponse({
 			url: finalUrl,
@@ -170,13 +191,10 @@ export async function processWork(
 			headers,
 			body: prefix,
 		});
-		if (info.kind === "gate" || info.kind === "error")
-			return {
-				type: "gap",
-				url,
-				refused: info.kind === "gate",
-				reason: info.reason ?? "ACCESS_RESTRICTED",
-			};
+		if (info.conflicts.length) conflicts = info.conflicts;
+		if (info.kind === "gate")
+			return { ...gap(info.reason), refused: true, gate: info.gate };
+		if (info.kind === "error") return gap(info.reason ?? "ACCESS_RESTRICTED");
 		if (status !== 200) return gap(`HTTP_${status}`);
 		const listing = work.kind === "sitemap" || work.kind === "feed";
 		const documentOnly =
@@ -200,6 +218,7 @@ export async function processWork(
 					finalUrl,
 					fetchedAt,
 					conflicts: info.conflicts,
+					varies: !!headers.vary,
 					etag: headers.etag,
 					lastModified: headers["last-modified"],
 				},
@@ -213,7 +232,8 @@ export async function processWork(
 		const bytes = readFileSync(stage.path);
 		const limits = {
 			maxBytes: p.maxPageBytes,
-			maxEdges: p.maxEdges - s.edges.length,
+			// Bound the parser separately. Scope is evaluated before charging eligible results.
+			maxEdges: 20000,
 		};
 		if (work.kind === "sitemap" || info.kind === "sitemap")
 			return expand(s, work, finalUrl, extractSitemap(bytes, finalUrl, limits));

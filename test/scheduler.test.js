@@ -29,7 +29,7 @@ function harness(t, serve) {
 					const path = data.toString().split(" ")[1];
 					const url = `http://${options.host}${path}`;
 					requests.push(url);
-					const reply = serve(url);
+					const reply = serve(url, data.toString());
 					done();
 					if (!reply) return;
 					const { status = 200, headers = {}, body = "" } = reply;
@@ -447,4 +447,145 @@ test("a 304 on an extensionless document cannot exceed the item limit", async (t
 	assert.equal(report.items.length, 1);
 	assert.equal(report.acquisition, "PARTIAL");
 	assert.equal(report.gaps[0].reason, "DOCUMENT_LIMIT");
+});
+
+test("out-of-scope links cannot exhaust the eligible discovery budget", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					body: '<a href="https://outside.example/path">away</a><a href="/keep.pdf">yes</a><a href="/extra.pdf">extra</a>',
+				},
+	);
+	const report = await collect({ ...base, maxEdges: 1 }, { ...job, map: true });
+	assert.deepEqual(
+		report.edges.filter((e) => e.decision === "candidate").map((e) => e.url),
+		[new URL("/keep.pdf", origin).href],
+	);
+	assert.ok(report.gaps.some((g) => g.reason === "EDGE_LIMIT"));
+});
+test("sitemap raw limits are independent of eligible result limits", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					body:
+						"<urlset>" +
+						"<url><loc>https://outside.example/other</loc></url>".repeat(
+							20001,
+						) +
+						"</urlset>",
+				},
+	);
+	const report = await collect(
+		{ ...base, sitemap: "only", maxEdges: 2 },
+		{ ...job, map: true },
+	);
+	assert.ok(report.gaps.some((g) => g.reason === "ENTRY_LIMIT"));
+	assert.ok(!report.gaps.some((g) => g.reason === "EDGE_LIMIT"));
+});
+test("a 304 without an original schedules just one fresh request under the run budget", async (t) => {
+	let n = 0;
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: ++n === 1
+				? { status: 304 }
+				: { body: "%PDF-1.7" },
+	);
+	const result = await collect(
+		{ ...base, seeds: [new URL("sheet.pdf", origin).href] },
+		job,
+	);
+	assert.equal(result.requests, 3);
+	assert.equal(result.items.length, 1);
+	assert.equal(result.bytes, 8);
+});
+test("a repeated unmatched 304 cannot start a retry loop", async (t) => {
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt") ? { status: 404 } : { status: 304 },
+	);
+	const result = await collect(base, job);
+	assert.equal(result.requests, 3);
+	assert.equal(result.gaps[0].reason, "UNMATCHED_304");
+});
+test("gate and conflict evidence survives replay without traversing a false document", async (t) => {
+	const { job, requests } = harness(t, (url) =>
+		url.endsWith("/robots.txt")
+			? { status: 404 }
+			: {
+					headers: { "Content-Type": "text/html" },
+					body: '<div role="dialog" aria-modal="true" id="cookie-consent"><button>Agree</button><a href="/private">Continue</a></div>',
+				},
+	);
+	const url = `${origin}/report.pdf`;
+	const result = await collect({ ...base, seeds: [url] }, job);
+	assert.equal(result.coverage, "PARTIAL");
+	assert.deepEqual(requests, [`${origin}/robots.txt`, url]);
+	assert.deepEqual(result.items, []);
+	assert.deepEqual(inspect(job).evidence, [
+		{
+			url,
+			stage: "acquisition",
+			gate: "consent",
+			reason: "CONSENT_WALL",
+			conflicts: ["EXPECTED_DOCUMENT"],
+		},
+	]);
+});
+test("an unconditional refresh cannot spend a third request under a two-request cap", async (t) => {
+	const { job, requests } = harness(t, (url) =>
+		url.endsWith("robots.txt") ? { status: 404 } : { status: 304 },
+	);
+	const result = await collect({ ...base, maxRequests: 2 }, job);
+	assert.equal(requests.length, 2);
+	assert.equal(result.pending, 1);
+	assert.equal(result.stoppedBy, "BUDGET_EXHAUSTED");
+});
+test("a disputed document preserves format evidence on the failed item", async (t) => {
+	let disputed = false;
+	const { job } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					headers: {
+						"Content-Type": disputed ? "application/zip" : "application/pdf",
+					},
+					body: "%PDF-1.7",
+				},
+	);
+	const url = `${origin}/report.pdf`;
+	const config = { ...base, seeds: [url] };
+	await collect(config, job);
+	disputed = true;
+	const next = { ...job, run: "disputed" };
+	await collect(config, next);
+	assert.deepEqual(inspect(next).evidence, [
+		{
+			url,
+			stage: "acquisition",
+			reason: "CONFLICTING_FORMAT",
+			conflicts: ["FORMAT_MISMATCH"],
+		},
+	]);
+	assert.deepEqual(diff(job.store, job.run, next.run).missing, [
+		{
+			url,
+			reason: "ITEM_GAP",
+			evidence: [{ url, reason: "CONFLICTING_FORMAT" }],
+		},
+	]);
+});
+test("a Vary response forces a full refresh even with a validator", async (t) => {
+	const sent = [];
+	const { job } = harness(t, (url, raw) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		sent.push(raw);
+		return { headers: { Vary: "User-Agent", ETag: '"one"' }, body: "%PDF-1.7" };
+	});
+	const config = { ...base, seeds: [`${origin}/a.pdf`] };
+	await collect(config, job);
+	await collect(config, { ...job, run: "second" });
+	assert.equal(sent.length, 2);
+	assert.doesNotMatch(sent[1], /if-none-match/i);
 });

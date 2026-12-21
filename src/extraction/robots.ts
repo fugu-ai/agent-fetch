@@ -60,6 +60,7 @@ export function parseRobots(text: string, token = "agent-fetch") {
 	const specific = group();
 	const fallback = group();
 	const sitemaps: string[] = [];
+	const agent = token.toLowerCase();
 	const reject = {
 		allowed: (_url: string) => false,
 		crawlDelayMs: 0,
@@ -88,19 +89,20 @@ export function parseRobots(text: string, token = "agent-fetch") {
 				wildcard = false;
 				directives = false;
 			}
-			named ||= value.toLowerCase() === token.toLowerCase();
+			named ||= value.toLowerCase() === agent;
+			matched ||= named;
 			wildcard ||= value === "*";
 			continue;
 		}
 		if (key !== "allow" && key !== "disallow" && key !== "crawl-delay")
 			continue;
 		directives = true;
-		matched ||= named;
 		if (!value || (!named && !wildcard)) continue;
 		if (++count > 50000) return reject;
 		if (value.length > 8192) return reject;
 		const active = named ? specific : fallback;
 		if (key === "crawl-delay") {
+			if (!/^\d+(?:\.\d+)?$/.test(value)) continue;
 			const delay = Math.ceil(Number(value) * 1000);
 			if (Number.isSafeInteger(delay))
 				active.crawlDelayMs = Math.max(active.crawlDelayMs, delay);
