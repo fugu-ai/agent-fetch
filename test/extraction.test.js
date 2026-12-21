@@ -177,7 +177,13 @@ test("embedded JSON is data only, bounded, and unrelated URLs stay out", () => {
 		r.edges.map((e) => e.method),
 		["json-ld", "next-data"],
 	);
-	assert.equal(r.edges[1].field, "props.pageProps.attachments[0].url");
+	assert.deepEqual(
+		r.edges.map(({ raw, field }) => [raw, field]),
+		[
+			["/download", "distribution.contentUrl"],
+			["file.pdf", "props.pageProps.attachments[0].url"],
+		],
+	);
 	assert.ok(
 		extractEmbedded(html, page, { maxDepth: 1 }).gaps.includes("DEPTH_LIMIT"),
 	);

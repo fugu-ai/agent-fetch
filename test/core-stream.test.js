@@ -1,8 +1,27 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { Duplex, Writable } from "node:stream";
+import { Duplex, Readable, Writable } from "node:stream";
 import test from "node:test";
 import { allowOrigins, streamFetch } from "agent-fetch";
+import { limits, transfer } from "../dist/core/transfer.js";
+
+test("the transfer cap holds even if the parsed body exceeds its length hint", async () => {
+	const stream = Readable.from([Buffer.from("ab"), Buffer.from("c")]);
+	const sink = new Writable({ write: (_data, _encoding, done) => done() });
+	const progress = { bytes: 0, wireBytes: 0 };
+	await assert.rejects(
+		transfer(
+			stream,
+			{ status: 200, headers: { "content-length": "1" } },
+			limits({ maxBytes: 2, maxWireBytes: 10 }),
+			sink,
+			progress,
+			new AbortController().signal,
+		),
+		{ code: "TOO_LARGE" },
+	);
+	assert.deepEqual(progress, { bytes: 2, wireBytes: 3 });
+});
 
 test("500 MiB transfer stays bounded with a backpressured sink", async (t) => {
 	const MiB = 1024 * 1024;

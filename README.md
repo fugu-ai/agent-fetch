@@ -81,7 +81,7 @@ The collector loads robots through the same client, applies the original authori
 
 ### Local data
 
-Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The SQLite journal holds full request URLs, raw references, robots data, validators and extraction context. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
+Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The SQLite journal holds full request URLs, raw references, robots data, validators and extraction context. Use public URLs without credentials or signed query tokens. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
 
 - `collection.sqlite` is the authoritative append-only event history. One writer owns the store at a time. Readers use snapshots.
 - `runs/<run>/manifest.jsonl` is regenerated from that history on clean exit. After a hard kill, use inspect or resume.
@@ -116,7 +116,7 @@ The client returns HTTP errors as responses. Validate status and content before 
 - One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. `maxDials` and `maxLookups` optionally bound attempts and outstanding module-local system lookups. Timed-out OS lookups can finish later.
 - Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
 - One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.
-- The default identifier is `agent-fetch/<version>`. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. Redirect history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
+- The default identifier is `agent-fetch/<version>`. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
 
 ```js
 import { collect, verify } from "agent-fetch/collector";

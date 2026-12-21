@@ -27,4 +27,12 @@ The table above records the original review. The newer tests below extend that e
 
 Run trusted policy callbacks, use a dedicated local archive directory, and constrain network access at deployment. A public IP can route to an internal service. URL checks cannot establish who owns a host or what a service will do. For shared origins, restrict paths with a positive allow predicate in the standalone core. The collector accepts whole origins only.
 
-The transport supplies a direct connection with an explicit literal destination. It has no application proxy configuration. Do not rely on proxy environment variables to enforce network policy. Untrusted documents, URLs, headers and page labels remain untrusted after collection. Avoid logging raw responses. Keep the local journal and configuration protected.
+Apply the same checks to every side request, including robots.txt, sitemaps, feeds, previews and conditional requests. A hostname with a trailing dot can resolve like the undotted name while comparing differently in a deny predicate. Prefer an explicit allowlist. The exact-origin check treats the two names as distinct.
+
+The transport uses a direct connection to a checked IP with `agent: false`. It deliberately ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NODE_USE_ENV_PROXY`. Enforce any mandatory routing outside the process. Reproduce the direct-dial checks with the in-memory connection fixtures after building.
+
+```sh
+NODE_USE_ENV_PROXY=1 HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY='' node --test test/fetch.test.js
+```
+
+Untrusted documents, URLs, headers and page labels remain untrusted after collection. Avoid logging raw responses. Keep the local journal and configuration protected.

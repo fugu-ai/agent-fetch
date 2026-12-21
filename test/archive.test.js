@@ -40,11 +40,14 @@ const expected = new Map([
 	[`${files}/calendar.pdf`, "%PDF-1.4\nShared schedule\n%%EOF\n"],
 	[`${files}/schedule.pdf`, "%PDF-1.4\nShared schedule\n%%EOF\n"],
 ]);
+const older = [];
 for (let year = 2013; year <= 2024; year++) {
 	const url =
 		year === 2023 ? `${site}/alias.pdf` : `${files}/${year}/report.pdf`;
 	expected.set(url, `%PDF-1.4\nReport ${year}\n%%EOF\n`);
+	if (year <= 2018) older.push(url);
 }
+const pageOne = new Map([...expected].filter(([url]) => !older.includes(url)));
 
 function install(t) {
 	const cwd = mkdtempSync(join(tmpdir(), "agent-fetch-cli-"));
@@ -83,7 +86,7 @@ function install(t) {
 		if (result.error) throw result.error;
 		const requests = jsonLines(readFileSync(log, "utf8"));
 		const info = `${args.join(" ")}\n${result.stderr}\n${result.stdout}`;
-		if (phase === "interrupt" || phase === "published") {
+		if (["interrupt", "published", "cursor"].includes(phase)) {
 			assert.equal(result.signal, "SIGKILL", info);
 			if (phase === "interrupt")
 				assert.equal(requests.at(-1)?.path, "/2020/report.pdf");
@@ -119,6 +122,45 @@ function blobPath(store, digest) {
 	return join(store, "blobs", "sha256", digest.slice(0, 2), digest);
 }
 
+// Compare the portable log with the fixture inventory and the server's own ledger.
+function checkManifest(store, report, requests, inventory, gaps) {
+	const file = join(store, "runs", report.run, "manifest.jsonl");
+	const entries = jsonLines(readFileSync(file, "utf8"));
+	const acquired = entries.filter((e) => e.type === "acquired");
+	const actual = {
+		items: acquired.map(({ item: i }) => [i.url, i.hash, i.bytes]).sort(),
+		gaps: entries.flatMap((e) =>
+			e.type === "gap" ? [{ url: e.url, reason: e.reason }] : (e.gaps ?? []),
+		),
+		requests: entries.filter((e) => e.type === "request").length,
+		bytes: entries.reduce(
+			(n, e) => n + (e.type === "response" ? e.bytes : 0),
+			0,
+		),
+	};
+	const wanted = {
+		items: [...inventory]
+			.map(([url, data]) => [url, hash(data), Buffer.byteLength(data)])
+			.sort(),
+		gaps,
+		requests: requests.length,
+		bytes: requests.reduce((n, r) => n + r.bytes, 0),
+	};
+	// Preserve both sides in CI output on failure, even after the workspace is removed.
+	assert.deepEqual(
+		actual,
+		wanted,
+		JSON.stringify({ run: report.run, actual, wanted }),
+	);
+	assert.equal(report.requests, wanted.requests);
+	assert.equal(report.bytes, wanted.bytes);
+	assert.deepEqual(report.gaps, gaps);
+	assert.deepEqual(
+		new Set(report.edges.filter((e) => e.url === table).map((e) => e.parent)),
+		new Set([`${site}/catalog`, `${site}/feed`, `${site}/next`]),
+	);
+}
+
 test("installed CLI collects, interrupts, resumes, compares and verifies a synthetic archive offline", async (t) => {
 	const { cwd, execute } = install(t);
 	const store = join(cwd, "archive");
@@ -139,15 +181,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 	assert.equal(first.requests, 35);
 	assert.equal(first.edges.length, 33);
 	assert.equal(new Set(first.items.map((i) => i.hash)).size, 15);
-	assert.equal(first.requests, requests.length);
-	assert.equal(
-		first.bytes,
-		requests.reduce((sum, r) => sum + r.bytes, 0),
-	);
-	assert.deepEqual(
-		new Set(first.edges.filter((e) => e.url === table).map((e) => e.parent)),
-		new Set([`${site}/catalog`, `${site}/feed`, `${site}/next`]),
-	);
+	checkManifest(store, first, requests, expected, []);
 	assert.equal(requests.filter((r) => r.path === "/table.csv").length, 1);
 	for (const host of [new URL(site).host, new URL(files).host]) {
 		const own = requests.filter((r) => r.host === host);
@@ -178,11 +212,11 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 				true,
 			);
 			assert.equal(second.coverage, "PARTIAL");
-			for (const path of ["/older", "/form.pdf"])
-				assert.ok(
-					second.gaps.some((g) => g.url.endsWith(path) && g.reason),
-					JSON.stringify(second.gaps),
-				);
+			const revised = new Map(pageOne).set(table, "year,count\n2024,9\n");
+			checkManifest(store, second, requests, revised, [
+				{ url: `${site}/older`, reason: "HTTP_503" },
+				{ url: `${files}/form.pdf`, reason: "PASSWORD_FORM" },
+			]);
 			assert.ok(!second.items.some((i) => i.url.endsWith("form.pdf")));
 			assert.ok(
 				second.edges.some(
@@ -206,11 +240,21 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			assert.deepEqual(diff.changed, [table]);
 			assert.deepEqual(diff.added, []);
 			assert.deepEqual(diff.withdrawn, []);
-			assert.ok(
-				diff.unobserved.some((url) => url.endsWith("/2013/report.pdf")),
-			);
+			assert.deepEqual(diff.unobserved.sort(), older);
 		},
 	);
+
+	await t.test("a failed page alone prevents complete coverage", () => {
+		const isolated = join(cwd, "missing-page");
+		const { report, requests } = execute(collect("missing", isolated), {
+			phase: "missing-page",
+		});
+		assert.equal(report.coverage, "PARTIAL");
+		assert.equal(report.pending, 0);
+		checkManifest(isolated, report, requests, pageOne, [
+			{ url: `${site}/older`, reason: "HTTP_503" },
+		]);
+	});
 
 	await t.test(
 		"a repeated feed cursor is a gap even after every known file downloads",
@@ -302,7 +346,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 	});
 
 	await t.test(
-		"feed contributes one additional original at the same limits",
+		"feed and embedded data each add one original at the same limits",
 		() => {
 			writeFileSync(
 				join(cwd, "links.json"),
@@ -317,8 +361,40 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 			const linked = new Map(expected);
 			linked.delete(supplement);
 			assertArchive(links, store, linked);
-			assert.ok(first.requests > links.requests);
+			assert.equal(first.requests - links.requests, 3);
 			assert.ok(first.bytes > links.bytes);
+			writeFileSync(
+				join(cwd, "embedded.json"),
+				JSON.stringify({ ...config, feeds: [], embedded: true }),
+			);
+			const extra = execute([
+				"collect",
+				"--config",
+				"embedded.json",
+				...args("embedded"),
+			]);
+			const guide = "%PDF-1.4\nGuide\n%%EOF\n";
+			const embedded = new Map(linked).set(`${files}/guide.pdf`, guide);
+			assertArchive(extra.report, store, embedded);
+			assert.equal(extra.report.requests, links.requests + 1);
+			assert.equal(extra.report.bytes, links.bytes + Buffer.byteLength(guide));
+			assert.deepEqual(
+				extra.report.edges
+					.filter((e) => e.url === table)
+					.map((e) => [e.parent, e.method]),
+				[
+					[`${site}/catalog`, "html"],
+					[`${site}/catalog`, "json-ld"],
+				],
+			);
+			assert.equal(
+				extra.requests.filter((r) => r.path === "/table.csv").length,
+				1,
+			);
+			for (const report of [links, first, extra.report])
+				t.diagnostic(
+					`${report.run} collected ${report.items.length} items in ${report.requests} requests and ${report.bytes} bytes`,
+				);
 		},
 	);
 
@@ -403,23 +479,43 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 		},
 	);
 
-	await t.test(
-		"a crash after publishing bytes cannot create a dangling reference",
-		() => {
-			const recovery = join(cwd, "published");
-			const job = args("publication", recovery);
-			execute(collect("publication", recovery), { phase: "published" });
+	function assertRestartIsIdle(job, report) {
+		const repeated = execute(["resume", "--config", "config.json", ...job]);
+		assert.deepEqual(repeated.requests, []);
+		assert.deepEqual(repeated.report, report);
+	}
+	for (const phase of ["published", "cursor"]) {
+		await t.test(`recovery is idempotent at the ${phase} boundary`, () => {
+			const recovery = join(cwd, phase);
+			const job = args(phase, recovery);
+			const before = execute(collect(phase, recovery), { phase });
 			const { report } = execute(["inspect", ...job]);
 			assert.equal(report.items.length, 0);
 			assert.equal(report.coverage, "PARTIAL");
 			assert.ok(report.pending > 0);
-			assertArchive(
-				execute(["resume", "--config", "config.json", ...job]).report,
-				recovery,
+			writeFileSync(
+				join(cwd, "changed.json"),
+				JSON.stringify({ ...config, maxRequests: config.maxRequests + 1 }),
 			);
+			const refused = execute(["resume", "--config", "changed.json", ...job], {
+				status: 1,
+			});
+			assert.deepEqual(refused.requests, []);
+			assert.deepEqual(execute(["inspect", ...job]).report, report);
+			if (phase === "cursor") {
+				assert.equal(before.requests.at(-1).path, "/feed");
+				assert.ok(!report.edges.some((e) => e.method === "pagination"));
+			}
+			const after = execute(["resume", "--config", "config.json", ...job]);
+			assertArchive(after.report, recovery);
+			assert.equal(
+				after.report.requests,
+				before.requests.length + after.requests.length,
+			);
+			assertRestartIsIdle(job, after.report);
 			assert.deepEqual(readdirSync(join(recovery, "staging")), []);
-		},
-	);
+		});
+	}
 
 	await t.test(
 		"a fresh process can finish a half-written transfer without publishing partial bytes",
@@ -449,6 +545,7 @@ test("installed CLI collects, interrupts, resumes, compares and verifies a synth
 				...job,
 			]);
 			assertArchive(report, recovery);
+			assertRestartIsIdle(job, report);
 			assert.deepEqual(readdirSync(staging), []);
 			assert.equal(report.requests, before.length + after.length);
 			assert.ok(after.some((r) => r.path === "/2020/report.pdf"));

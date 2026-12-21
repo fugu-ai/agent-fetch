@@ -86,7 +86,14 @@ test("redirect to an allowed hostname with private address is refused", async (t
 	);
 	await assert.rejects(
 		safeFetch(origin, { allow: allowOrigins([origin, "https://other.test"]) }),
-		/non-global/,
+		(error) => {
+			assert.equal(error.code, "DENIED_ADDRESS");
+			for (const address of ["10.0.0.1", publicIP]) {
+				assert.ok(!error.message.includes(address));
+				assert.ok(!JSON.stringify(error).includes(address));
+			}
+			return true;
+		},
 	);
 	assert.equal(calls.length, 1);
 });
@@ -164,7 +171,9 @@ test("late DNS cannot trigger a connection after timeout", async (t) => {
 
 test("bound redirect chains", async (t) => {
 	const { calls } = offline(t, Array(6).fill(redirect("/loop")));
-	await assert.rejects(safeFetch(origin, { allow }), /Too many redirects/);
+	await assert.rejects(safeFetch(origin, { allow }), {
+		code: "TOO_MANY_REDIRECTS",
+	});
 	assert.equal(calls.length, 6);
 });
 
@@ -833,6 +842,7 @@ test("local-only names are rejected before lookup", async (t) => {
 		"test.localhost.",
 		"printer.local",
 		"host.internal",
+		"metadata.google.internal.",
 	]) {
 		await assert.rejects(safeFetch(`https://${host}`, { allow: () => true }), {
 			code: "LOCAL_NAME",
@@ -982,7 +992,7 @@ test("sink errors are reported without surfacing the underlying path", async (t)
 	});
 });
 
-test("stream size limits are checked independently of header hints", async (t) => {
+test("the HTTP parser rejects extra bytes after an understated Content-Length", async (t) => {
 	const { calls } = offline(t, [
 		"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabc",
 	]);

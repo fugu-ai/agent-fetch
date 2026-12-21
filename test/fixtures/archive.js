@@ -28,6 +28,7 @@ function route(host, path) {
 			return html('<form action="/login"><input type="password"></form>');
 		if (path === "/supplement.pdf")
 			return { ...pdf("Supplement"), etag: '"supplement-1"' };
+		if (path === "/guide.pdf") return pdf("Guide");
 		if (path === "/2023/report.pdf")
 			return { ...pdf("Report 2023"), etag: '"redirect-target"' };
 		if (path === "/calendar.pdf" || path === "/schedule.pdf")
@@ -38,7 +39,7 @@ function route(host, path) {
 	if (host === archive) {
 		if (path === "/catalog" || path === "/older") {
 			const first = path === "/catalog";
-			if (!first && revised)
+			if (!first && (revised || phase === "missing-page"))
 				return { status: 503, body: "Unavailable", type: "text/plain" };
 			const years = Array.from(
 				{ length: 6 },
@@ -51,6 +52,8 @@ function route(host, path) {
 			return html(`${links}
 				<a href="/older">Earlier years</a>
 				<a href="/table.csv">Data</a>
+				<script type="application/ld+json">{"contentUrl":"/table.csv"}</script>
+				<script type="application/json" id="__NEXT_DATA__">{"attachments":[{"url":"https://${files}/guide.pdf"}]}</script>
 				${phase === "retired" ? "" : `<a href="https://${files}/calendar.pdf">Calendar</a>`}
 				<a href="https://${files}/schedule.pdf">Schedule</a>
 				${revised ? `<a href="https://${files}/form.pdf">Terms</a>` : ""}
@@ -166,6 +169,16 @@ if (phase === "published") {
 	fs.linkSync = (from, to) => {
 		publish(from, to);
 		process.kill(process.pid, "SIGKILL");
+	};
+}
+if (phase === "cursor") {
+	// Kill the child after the feed transfer settles, before it can queue the next page.
+	const read = fs.readFileSync;
+	fs.readFileSync = (path, ...args) => {
+		const data = read(path, ...args);
+		if (String(path).endsWith(".part") && data.includes('"next_url"'))
+			process.kill(process.pid, "SIGKILL");
+		return data;
 	};
 }
 syncBuiltinESMExports();
