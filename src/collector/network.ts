@@ -5,6 +5,7 @@ import {
 	streamFetch,
 	type FetchOptions,
 	type FetchMetadata,
+	type ResponseInfo,
 } from "../index.js";
 import { parseRobots } from "../extraction/index.js";
 import type { Event, State, Work, Artifact } from "./model.js";
@@ -16,7 +17,7 @@ export class Refusal extends Error {}
 type Rules = ReturnType<typeof parseRobots>;
 type RecordEvent = (event: Event) => void;
 
-function retryAt(meta: FetchMetadata) {
+function retryAt(meta: ResponseInfo) {
 	if (meta.status !== 429 && meta.status !== 503) return;
 	const value = meta.headers["retry-after"]?.trim();
 	const now = Date.now();
@@ -90,6 +91,8 @@ export class Network {
 		const timeoutMs = Math.min(this.remaining(), p.requestTimeoutMs);
 		if (timeoutMs <= 0) throw new Stop("TIME_BUDGET");
 		let admissionError: unknown;
+		let status: number | undefined;
+		let cooldown: number | undefined;
 		try {
 			const meta = await execute({
 				allow: (u) =>
@@ -101,7 +104,12 @@ export class Network {
 				maxLookups: 32,
 				ceilingBytes: cap,
 				maxWireBytes: cap,
-				maxBytes: () => this.state.active?.limit ?? 0,
+				maxBytes: (response) => {
+					// Record the server's instructions even if its body is rejected.
+					status = response.status;
+					cooldown = retryAt(response);
+					return this.state.active?.limit ?? 0;
+				},
 				admit: async (u, ctx) => {
 					try {
 						ctx.signal.throwIfAborted();
@@ -125,15 +133,16 @@ export class Network {
 					}
 				},
 			});
-			this.settle(meta.wireBytes, meta.status, undefined, retryAt(meta));
+			this.settle(meta.wireBytes, meta.status, undefined, cooldown);
 			return meta;
 		} catch (err) {
 			const error = admissionError ?? err;
 			if (this.state.active?.purpose === purpose)
 				this.settle(
 					err instanceof FetchError ? err.wireBytes : 0,
-					undefined,
+					status,
 					err instanceof FetchError ? err.code : "FAILED",
+					cooldown,
 				);
 			throw error;
 		}

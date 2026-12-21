@@ -11,7 +11,13 @@ import {
 import { decodeBody, htmlBase } from "./html.js";
 import { tokens } from "./markup.js";
 
-function pagination(c: Collection, raw: string, field: string) {
+function pagination(
+	c: Collection,
+	raw: string,
+	field: string,
+	base = c.base,
+	progress?: Edge["progress"],
+) {
 	if (!c.entry()) return;
 	let url: string | undefined;
 	if (raw.trim() && raw.length <= maxReference) {
@@ -34,10 +40,18 @@ function pagination(c: Collection, raw: string, field: string) {
 			} else query[index] = param;
 			next.search = query.join("&");
 			url = resolve(next.href, c.base);
-		} else url = resolve(raw, c.base);
+		} else url = resolve(raw, base);
 	}
 	if (!url || url === resolve(c.base, c.base)) c.gap("PAGINATION_INCOMPLETE");
-	else c.add({ url, raw, field, kind: "feed", method: "pagination" });
+	else
+		c.add({
+			url,
+			raw,
+			field,
+			kind: "feed",
+			method: "pagination",
+			...(progress && { progress }),
+		});
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -69,7 +83,7 @@ function attachment(
 	c.reference(raw, meta);
 }
 
-function jsonFeed(value: unknown, c: Collection) {
+function jsonFeed(value: unknown, c: Collection, previous?: Edge["progress"]) {
 	if (!object(value) || !Array.isArray(value.items)) {
 		c.gap("MALFORMED_FEED");
 		return;
@@ -99,18 +113,24 @@ function jsonFeed(value: unknown, c: Collection) {
 				);
 		}
 	}
+	const seen = (previous?.seen ?? 0) + rows.length;
+	const total = typeof value.total === "number" ? value.total : previous?.total;
+	if (
+		total !== undefined &&
+		(!Number.isSafeInteger(total) ||
+			total < seen ||
+			(previous?.total !== undefined && total !== previous.total))
+	)
+		c.gap("PAGINATION_INCOMPLETE");
 	for (const field of ["next_url", "next_cursor", "next_page"]) {
 		const next = value[field];
 		if (next === undefined || next === null) continue;
 		if (typeof next === "string" || typeof next === "number")
-			pagination(c, String(next), field);
+			pagination(c, String(next), field, c.base, { seen, total });
 		else c.gap("PAGINATION_INCOMPLETE");
 		return;
 	}
-	if (
-		value.has_more === true ||
-		(!rows.length && typeof value.total === "number" && value.total > 0)
-	)
+	if (value.has_more === true || (total !== undefined && seen !== total))
 		c.gap("PAGINATION_INCOMPLETE");
 	else if (
 		!c.candidates &&
@@ -121,7 +141,7 @@ function jsonFeed(value: unknown, c: Collection) {
 }
 
 function xmlEntries(text: string, c: Collection, map: boolean) {
-	const path: string[] = [];
+	const path: { name: string; base: string }[] = [];
 	let root = "";
 	let payload = "";
 	let capturing = false;
@@ -129,7 +149,7 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 
 	const malformed = map ? "MALFORMED_SITEMAP" : "MALFORMED_FEED";
 	function close(name: string) {
-		if (path.at(-1) !== name) {
+		if (path.at(-1)?.name !== name) {
 			c.stop(malformed);
 			return;
 		}
@@ -173,9 +193,9 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 			break;
 		}
 		const name = t.name;
-		const parent = path.at(-1);
-		path.push(name);
-		if (path.length === 1) {
+		const containing = path.at(-1);
+		const parent = containing?.name;
+		if (!parent) {
 			if (
 				root ||
 				!(map ? ["urlset", "sitemapindex"] : ["rss", "feed"]).includes(name)
@@ -184,7 +204,16 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 				break;
 			}
 			root = name;
-		} else if (map) {
+		}
+		const inherited = containing?.base ?? c.base;
+		const xmlBase = root === "feed" ? t.attrs["xml:base"]?.trim() : undefined;
+		const base = xmlBase ? resolve(xmlBase, inherited) : inherited;
+		if (!base) {
+			c.stop(malformed);
+			break;
+		}
+		path.push({ name, base });
+		if (parent && map) {
 			if (path.length === 2) {
 				if (name !== (root === "sitemapindex" ? "sitemap" : "url")) {
 					c.stop(malformed);
@@ -200,7 +229,7 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 				capturing = true;
 				payload = "";
 			}
-		} else {
+		} else if (parent) {
 			const item = parent === "item" || parent === "entry";
 			const link = name === "link" || name === "atom:link";
 			const rel = t.attrs.rel;
@@ -209,7 +238,7 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 				rel === "next" &&
 				(parent === "feed" || parent === "channel")
 			) {
-				pagination(c, t.attrs.href ?? "", "href");
+				pagination(c, t.attrs.href ?? "", "href", base);
 			} else if (item && link && root === "rss" && !t.attrs.href) {
 				if (!c.entry()) break;
 				capturing = true;
@@ -224,16 +253,20 @@ function xmlEntries(text: string, c: Collection, map: boolean) {
 				const raw = t.attrs[field] ?? "";
 				const type = t.attrs.type;
 				const kind = linkKind(
-					resolve(raw, c.base) ?? "",
+					resolve(raw, base) ?? "",
 					type,
 					name === "enclosure" || rel === "enclosure",
 				);
-				c.reference(raw, {
-					kind,
-					method: root,
-					field,
-					...(type ? { type: compact(type) } : {}),
-				});
+				c.reference(
+					raw,
+					{
+						kind,
+						method: root,
+						field,
+						...(type ? { type: compact(type) } : {}),
+					},
+					base,
+				);
 			}
 		}
 		if (t.empty) close(name);
@@ -249,6 +282,7 @@ export function extractFeed(
 	text: string,
 	baseUrl: string,
 	limits: Limits = {},
+	previous?: Edge["progress"],
 ) {
 	const c = new Collection(baseUrl, limits);
 	if (!c.fits(text)) return c.result();
@@ -262,7 +296,7 @@ export function extractFeed(
 			c.gap("MALFORMED_FEED");
 			return c.result();
 		}
-		jsonFeed(data, c);
+		jsonFeed(data, c, previous);
 	}
 	return c.result();
 }

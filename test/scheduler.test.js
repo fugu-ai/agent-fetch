@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, events, inspect } from "agent-fetch/collector";
+import { collect, diff, events, inspect } from "agent-fetch/collector";
 
 const origin = "http://93.184.216.34";
 const doc = "http://93.184.216.35";
@@ -236,4 +236,59 @@ test("a document URL used as a map seed is already a candidate", async (t) => {
 	assert.equal(requests.length, 0);
 	assert.equal(result.sources[0].outcome, "candidate");
 	assert.equal(result.items.length, 0);
+});
+
+test("an oversized rate-limit response still pauses its origin", async (t) => {
+	const { job, requests } = harness(t, (url) =>
+		url.endsWith("robots.txt")
+			? { status: 404 }
+			: {
+					status: 429,
+					headers: { "Retry-After": "120" },
+					body: "x".repeat(256),
+				},
+	);
+	const policy = {
+		...base,
+		seeds: [`${origin}/one.pdf`, `${origin}/two.pdf`],
+		maxFileBytes: 64,
+	};
+	const result = await collect(policy, job);
+	assert.equal(result.pending, 1);
+	assert.equal(result.gaps[0].reason, "TOO_LARGE");
+	await collect(policy, { ...job, resume: true });
+	assert.deepEqual(requests, [`${origin}/robots.txt`, `${origin}/one.pdf`]);
+});
+
+test("a short feed cannot withdraw originals and complete pagination counts all pages", async (t) => {
+	let phase = "full";
+	const { job } = harness(t, (url) => {
+		if (url.endsWith("robots.txt")) return { status: 404 };
+		if (url.endsWith(".pdf")) return { body: "%PDF-1.4" };
+		const a = { url: "/a.pdf" },
+			b = { url: "/b.pdf" };
+		const items = url.endsWith("/next") ? [b] : phase === "full" ? [a, b] : [a];
+		return {
+			body: JSON.stringify({
+				total: 2,
+				items,
+				next_url:
+					phase === "paged" && !url.endsWith("/next") ? "/next" : undefined,
+			}),
+		};
+	});
+	const config = { ...base, seeds: [`${origin}/feed`] };
+	await collect(config, job);
+	phase = "short";
+	for (const run of ["one", "two"]) {
+		const result = await collect(config, { ...job, run });
+		assert.equal(result.coverage, "PARTIAL");
+		assert.equal(result.gaps[0].reason, "PAGINATION_INCOMPLETE");
+	}
+	assert.deepEqual(diff(job.store, job.run, "two").withdrawn, []);
+	phase = "paged";
+	assert.equal(
+		(await collect(config, { ...job, run: "both" })).coverage,
+		"COMPLETE",
+	);
 });

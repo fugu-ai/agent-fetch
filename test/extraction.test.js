@@ -144,6 +144,42 @@ test("RSS and Atom keep item links, enclosures and pagination distinct", () => {
 	assert.deepEqual(urls(atom), ["https://example.test/archives/f.pdf"]);
 });
 
+test("Atom resolves links and pagination against their inherited XML bases", () => {
+	const feed = extractFeed(
+		`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/reports/">
+			<link rel="next" xml:base="pages/" href="2.atom" />
+			<entry xml:base="2025/">
+				<link href="annual.pdf" />
+				<link rel="enclosure" xml:base="attachments/" href="appendix.pdf" />
+			</entry>
+			<entry><link href="overview.pdf" /></entry>
+		</feed>`,
+		"https://example.org/feeds/latest.atom",
+	);
+	assert.deepEqual(feed.gaps, []);
+	assert.deepEqual(feed.edges.map((edge) => edge.url), [
+		"https://example.org/reports/pages/2.atom",
+		"https://example.org/reports/2025/annual.pdf",
+		"https://example.org/reports/2025/attachments/appendix.pdf",
+		"https://example.org/reports/overview.pdf",
+	]);
+});
+
+test("inert HTML templates do not supply base URLs, links or embedded documents", () => {
+	const html = `<template><base href="/staging/">
+		<template><a href="preview.pdf">Preview</a></template>
+		<script type="application/ld+json">{"contentUrl":"preview.pdf"}</script>
+	</template><base href="/reports/"><a href="active.pdf">Active</a>
+	<script type="application/ld+json">{"contentUrl":"active.pdf"}</script>`;
+	const base = "https://example.org/";
+	for (const result of [extractLinks(html, base), extractEmbedded(html, base)]) {
+		assert.deepEqual(result.gaps, []);
+		assert.deepEqual(result.edges.map((edge) => edge.url), [
+			"https://example.org/reports/active.pdf",
+		]);
+	}
+});
+
 test("sitemap indexes, XML entities, gzip and malformed XML", () => {
 	const xml =
 		"<sitemapindex><sitemap><loc>https://example.test/index?q=1&amp;b=2</loc></sitemap></sitemapindex>";

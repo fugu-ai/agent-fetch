@@ -49,6 +49,24 @@ export function* tokens(
 	source: string,
 	mode: "html" | "xml" | "scripts" = "html",
 ): Generator<Token> {
+	let templates = 0;
+	for (const token of scanTokens(source, mode)) {
+		if (token.kind === "invalid") {
+			yield token;
+			return;
+		}
+		if (mode !== "xml" && "name" in token && token.name === "template") {
+			if (token.kind === "start") templates++;
+			else if (templates) templates--;
+		} else if (!templates) yield token;
+	}
+	if (templates) yield invalid;
+}
+
+function* scanTokens(
+	source: string,
+	mode: "html" | "xml" | "scripts",
+): Generator<Token> {
 	const xml = mode === "xml";
 	let i = 0;
 	const n = source.length;

@@ -11,6 +11,8 @@ export interface Edge {
 	heading?: string;
 	row?: string;
 	field?: string;
+	/** Cumulative row evidence for the next JSON page. */
+	progress?: { seen: number; total?: number };
 }
 
 export interface Extraction {

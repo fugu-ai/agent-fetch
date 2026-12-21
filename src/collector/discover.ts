@@ -83,7 +83,12 @@ function expand(
 		} else {
 			if (kind === "sitemap") maps++;
 			queued.add(url);
-			next.push({ url, kind: doc ? "document" : kind, depth });
+			next.push({
+				url,
+				kind: doc ? "document" : kind,
+				depth,
+				...(edge.progress && { progress: edge.progress }),
+			});
 		}
 	}
 	const gaps: Gap[] = Array.from(reasons, (reason) => ({
@@ -204,7 +209,12 @@ export async function processWork(
 			return expand(s, work, finalUrl, extractSitemap(bytes, finalUrl, limits));
 		const text = decodeBody(bytes, headers["content-type"]);
 		if (work.kind === "feed" || info.kind === "feed")
-			return expand(s, work, finalUrl, extractFeed(text, finalUrl, limits));
+			return expand(
+				s,
+				work,
+				finalUrl,
+				extractFeed(text, finalUrl, limits, work.progress),
+			);
 		if (info.kind !== "html") return gap(info.reason ?? "UNSUPPORTED");
 		const result = extractLinks(text, finalUrl, limits);
 		if (p.embedded) {

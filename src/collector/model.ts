@@ -3,7 +3,12 @@ import type { Edge } from "../extraction/index.js";
 import type { Policy } from "./config.js";
 
 export type Coverage = "PARTIAL" | "UNKNOWN" | "COMPLETE";
-export type Work = { url: string; kind: Edge["kind"] | "index"; depth: number };
+export type Work = {
+	url: string;
+	kind: Edge["kind"] | "index";
+	depth: number;
+	progress?: Edge["progress"];
+};
 export type Gap = { url: string; reason: string };
 export type Reference = Edge & {
 	parent: string;
