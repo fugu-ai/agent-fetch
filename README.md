@@ -13,7 +13,7 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.4.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.5.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 ## Collect an archive
 
@@ -48,8 +48,8 @@ agent-fetch diff --from first --to second
 - `map` reads listings and records document candidates. It skips recognized document links. A page URL may still return a file, in which case map records a gap and discards the bytes.
 - `collect` emits JSON Lines with a run ID, progress events and a final report. Omit `--run` to generate an ID. Use `--quiet` for just the report. Both modes persist progress before emitting it.
 - Press Ctrl-C to interrupt. Run `agent-fetch resume --config collection.json --run first` to continue pending work with the same configuration. Completed work, spent limits and failed outcomes remain recorded. Start a new run for a new attempt or a larger budget.
-- `list` finds runs. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run.
-- `diff` compares requested document URLs and hashes. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following a complete baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
+- `list` returns runs in start order. Each row gives the latest `lastAttempted` and `lastSuccessful` run IDs for that mode and policy in journal update order. Only COMPLETE counts as successful. `inspect` shows sources, items, gaps, edges and pending work. `verify` checks the size and SHA-256 of every recorded original. It exits 1 on damage. A valid set of blobs can still belong to a partial run. The store-wide `reconciliation` inventory lists unreferenced digests and staging filenames. An active writer may still be using them.
+- `diff` compares requested document URLs and hashes. `metadataChanged` flags equal bytes with changed link descriptions or sources. `transfer` gives requests and charged bytes for each run. `missing` explains each absence with a reason and, where available, one direct or nearest upstream gap along the earlier discovery path. An unobserved URL becomes a withdrawal only after two consecutive complete, comparable observations following a complete baseline, with no overlap between those three jobs. This describes the observed collection, not the publisher's intent.
 
 ### Read the report
 
@@ -62,7 +62,7 @@ The report includes the effective `scope`, observation window (`startedAt` throu
 - `evidence` lists the URL, stage and reason for each distinct gap or pending task. A shared download can affect several sources. The run counts each acquired URL once. An edge keeps its original decision and its current state, including the reason for pruning.
 - The JSON Lines history includes hop admission decisions, redirect status and redacted addresses of requested resources. An invalid target can be refused before admission. In that case the response records the refusal and omits the target.
 
-If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. HTTP access restrictions are recorded. No cookies, login, challenge solving or form submission.
+If a listing refuses access while an independently configured feed succeeds, the report retains both the refusal and the acquired files. Check `sources` for each starting URL, `edges` for parent and discovery method, `items` for the requested URL, final URL, hash and size, and `gaps` for failures. For rejected responses, `evidence` can include format `conflicts` and a `gate` of challenge, consent, login, declaration, registration, paywall or uncertain. Detection uses HTTP signals and selected form or modal structures in the first 8 KiB. It can miss dynamic gates or mistake a sign-in form for a restriction. No cookies, login, challenge solving or form submission.
 
 ### Scope and limits
 
@@ -73,16 +73,18 @@ If a listing refuses access while an independently configured feed succeeds, the
 | `maxFileBytes` | 32 MiB | Per document |
 | `maxPageBytes` | 4 MiB | Page parsing and sitemap inflation limit |
 | `maxDocuments` | 100 | Acquired document references |
-| `maxEdges` | 10,000 | Discovery edges, including duplicates |
+| `maxEdges` | 10,000 | Eligible edges including duplicates, plus a separate equal allowance for out-of-scope evidence |
 | `maxDepth` | 3 | Link depth from a seed at depth zero. Documents are leaves |
 | `timeoutMs` | 300,000 | Active collection time budget across restarts |
 | `requestTimeoutMs` | 30,000 | Per transfer including admission and redirects |
 | `delayMs` | 500 | Minimum spacing per origin. Collection is serial |
-| `robotsUnavailable` | allow | Set to deny for stricter handling of 4xx robots responses. 429 and server failures stop access |
-| `sitemap` | skip | include or only. Explicit feeds run in either mode |
+| `robotsUnavailable` | allow | Set to deny for stricter handling of 4xx robots responses. 429 leaves work pending for resume. Server failures deny access |
+| `sitemap` | skip | include or only. Use declared sitemaps or fall back to `/sitemap.xml`. Explicit feeds run in either mode |
 | `maxSitemaps` / `maxSitemapDepth` | 16 / 3 | File and nesting caps |
 | `embedded` | false | Look for supported JSON data in HTML |
 | `expectedSha256` | {} | Map of requested document URLs to expected lowercase hex digests. Mismatches are rejected before publication |
+
+Only explicitly configured origins are eligible. Subdomains and separate tenants stay separate. After eight similar paths the serial scheduler alternates repetitive work with other queued paths. It preserves literal categories, years and request queries. Extractors cap raw entries at 20,000 per pass before scope filtering. Look for `ENTRY_LIMIT`, `EDGE_LIMIT` and `EXCLUDED_EDGE_LIMIT` in the report.
 
 The collector loads robots through the same client, applies the original authority's rules, caches within the job for 24 hours, and observes crawl delays and retry instructions. Long waits may leave pending work for resume. It makes at most four dial attempts per hop. A page of unknown type may be staged up to the larger of the file and page limits, then checked against the detected type. Payload accounting excludes protocol overhead. A crash with a live reservation charges its full byte allowance once.
 
@@ -90,16 +92,16 @@ The collector loads robots through the same client, applies the original authori
 
 Use `--store DIR` on job commands to select a dedicated trusted local directory. The default is `.agent-fetch`. Keep this directory private. The encrypted SQLite records hold full request URLs, raw references, robots data, validators and extraction context. Use public URLs without credentials or signed query tokens. Exported URL fields replace query strings with short fingerprints. These are linkable and unsuitable for secrets. Paths, titles, document contents and other source text can contain sensitive information. Review exports before sharing.
 
-**Upgrade from 0.3.0.** Finish interrupted jobs with the original version before switching. Version 0.4 can list, inspect, verify and compare legacy runs in their original store. Legacy stores remain plaintext and read-only. Replay preserves excess references from older validator runs as budget overruns and treats empty page observations without exhaustion evidence as uncertain. Assign distinct URLs to page and feed sources. Start new jobs in a fresh directory. Budgets, history and comparisons do not cross stores.
+**Upgrade from 0.3.0.** Finish interrupted jobs with the original version before switching. Versions 0.4 and 0.5 can list, inspect, verify and compare legacy runs in their original store. Legacy stores remain plaintext and read-only. Replay preserves excess references from older validator runs as budget overruns and treats empty page observations without exhaustion evidence as uncertain. Assign distinct URLs to page and feed sources. Start new jobs in a fresh directory. Budgets, history and comparisons do not cross stores.
 
-- New stores require a local filesystem supporting Unix file permissions, directory sync, hard links and SQLite locking. A private `collection.key` file (mode `0600`) beside the database protects event payloads with AES-256-GCM. A missing or mismatched key prevents reads and resume. Anyone with both files can read the events. Run IDs, exported manifests and original blobs remain unencrypted.
+- New stores require a local filesystem supporting Unix file permissions, directory sync, hard links and SQLite locking. A private `collection.key` file (mode `0600`) beside the database protects event payloads with AES-256-GCM. A missing or mismatched key prevents reads and resume. Anyone with both files can read the events. Run IDs, blob digests, exported manifests and original blobs remain unencrypted.
 - Stop writers before backup. Preserve the complete store, including SQLite side files and blobs. Keep a separate protected backup of the matching key. Restore that key with its original permissions before opening the store. A manifest alone cannot resume a job.
 - `collection.sqlite` is the authoritative append-only event history. One writer owns the store at a time. Readers use snapshots.
 - `runs/<run>/manifest.jsonl` is regenerated from that history on clean exit. After a hard kill, use inspect or resume.
 - `blobs/sha256/<first-two-hex>/<digest>` holds immutable originals. Download into staging, hash and sync, publish by exclusive hard link, then commit the reference. Identical bytes share a blob. Use a local filesystem with hard links and SQLite locking.
-- Stale transfer parts are cleaned on restart. A crash after publication can leave an unreferenced blob. It can be reused after verification and is never automatically deleted. Process interruptions are tested. Power-loss durability depends on the filesystem.
+- Writers inventory blobs and clean stale transfer parts on restart. The first write to a 0.4 store builds a digest index from its encrypted history. Back up the store before upgrading. A crash after publication can leave an unreferenced blob. It can be reused after verification and is never automatically deleted. Process interruptions are tested. Power-loss durability depends on the filesystem.
 
-Direct document revisits may send an ETag or Last-Modified validator after the prior blob verifies. Validators stay on the original request. A successful 304 is followed by an unconditional refresh on the next comparable run.
+Direct document revisits may send an ETag or Last-Modified validator after the prior blob verifies. Validators stay on the original request. Responses with `Vary` and older records lacking that check require a full refresh. A 304 without a usable match gets one unconditional retry within the same budgets. A successful 304 is followed by an unconditional refresh on the next comparable run.
 
 ## Library
 
