@@ -42,7 +42,7 @@ JS
 (
   cd "$tmp"
   npm install --min-release-age=2 --offline --ignore-scripts --no-audit --no-fund ./*.tgz
-  node --input-type=module -e "import '@fugu-ai/agent-fetch'; import '@fugu-ai/agent-fetch/collector'; import '@fugu-ai/agent-fetch/extraction'"
+  node --input-type=module -e "import '@fugu-ai/agent-fetch'; import '@fugu-ai/agent-fetch/collector'; import '@fugu-ai/agent-fetch/extraction'; import '@fugu-ai/agent-fetch/httpcloak'"
   node_modules/.bin/agent-fetch --version | grep -Fx "agent-fetch/$version"
   node_modules/.bin/agent-fetch plan --url https://example.org >/dev/null
   test -s node_modules/@fugu-ai/agent-fetch/dist/index.d.ts

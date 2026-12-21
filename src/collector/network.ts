@@ -5,9 +5,11 @@ import {
 	streamFetch,
 	type FetchOptions,
 	type FetchMetadata,
+	type FetchTransport,
 	type ResponseInfo,
 	type HopContext,
 } from "../index.js";
+import { httpcloakTransport } from "../transport/httpcloak.js";
 import { parseRobots } from "../extraction/index.js";
 import type { Event, State, Work, Artifact } from "./model.js";
 import type { Stage } from "./store.js";
@@ -33,12 +35,16 @@ function retryAt(meta: ResponseInfo) {
 export class Network {
 	private robots = new Map<string, { rules: Rules; expires: number }>();
 	private loadingRules = new Map<string, Promise<Rules>>();
+	private transport?: FetchTransport;
 	constructor(
 		private state: State,
 		private record: RecordEvent,
 		private signal: AbortSignal,
 		private remaining: () => number,
-	) {}
+	) {
+		if (state.policy.httpcloak)
+			this.transport = httpcloakTransport(state.policy.httpcloak);
+	}
 	private settle(
 		bytes: number,
 		status?: number,
@@ -119,6 +125,7 @@ export class Network {
 		};
 		try {
 			const meta = await execute({
+				transport: this.transport,
 				allow: (u, ctx) => {
 					if (ctx.hop) this.settle(0, ctx.redirectStatus);
 					const allowed =

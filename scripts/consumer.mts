@@ -1,6 +1,7 @@
 import { allowOrigins, safeFetch, streamFetch } from "@fugu-ai/agent-fetch";
 import { collect, events, verify, type CollectionConfig } from "@fugu-ai/agent-fetch/collector";
 import { extractLinks } from "@fugu-ai/agent-fetch/extraction";
+import { httpcloakTransport } from "@fugu-ai/agent-fetch/httpcloak";
 import type { Writable } from "node:stream";
 
 const origin = "https://example.org";
@@ -10,6 +11,10 @@ const allow = allowOrigins(config.origins);
 
 export async function exercise(sink: Writable) {
 	const page = await safeFetch(origin, { allow });
+	const browserPage = await safeFetch(origin, {
+		allow,
+		transport: httpcloakTransport({ preset: "chrome-latest", httpVersion: "h2" }),
+	});
 	const refs = extractLinks(page.body.toString(), page.url);
 	const meta = await streamFetch(origin, sink, { allow });
 	for await (const e of events(config, options)) {
@@ -21,5 +26,5 @@ export async function exercise(sink: Writable) {
 	const coverage: "COMPLETE" | "PARTIAL" | "UNKNOWN" = report.coverage;
 	const checked = verify({ ...options, run: report.run });
 	const verifiedComplete: boolean = checked.verifiedComplete;
-	return { coverage, refs, bytes: meta.bytes, verifiedComplete };
+	return { coverage, refs, bytes: meta.bytes, verifiedComplete, browserBytes: browserPage.bytes };
 }
