@@ -80,9 +80,18 @@ if (
 	if (args.length > 1 || (args.length && args[0] !== "--conversion")) {
 		console.error("Usage: npm run --silent verify:release [-- --conversion]");
 		process.exitCode = 2;
+	} else if (
+		[process.env.NODE_OPTIONS, process.env.npm_config_node_options].some(
+			(value) => value?.includes("--test"),
+		)
+	) {
+		console.error(
+			"Remove Node test selection options before verifying a release.",
+		);
+		process.exitCode = 2;
 	} else {
 		const revision = git("rev-parse", "--verify", "HEAD");
-		const changes = git("status", "--porcelain");
+		const changes = git("status", "--porcelain", "--untracked-files=all");
 		const report = verifyRelease(run, args.includes("--conversion"));
 		if (!revision || changes === null) report.ok = false;
 		console.log(

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 import { verifyRelease } from "../scripts/verify-release.mjs";
@@ -69,4 +70,15 @@ test("failed or unavailable checks fail the requested release", () => {
 			1,
 		);
 	}
+});
+
+test("a filtered test run cannot produce release evidence", () => {
+	const result = spawnSync(process.execPath, ["scripts/verify-release.mjs"], {
+		env: { ...process.env, NODE_OPTIONS: "--test-skip-pattern=." },
+		encoding: "utf8",
+		timeout: 5000,
+	});
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /test selection/);
+	assert.equal(result.stdout, "");
 });
