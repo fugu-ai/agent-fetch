@@ -26,6 +26,7 @@
   "scripts": {
     "build": "tsc",
     "prepare": "npm run build",
+    "verify:architecture": "node --test test/boundaries.test.js",
     "lint": "tsc --noEmit && biome lint src test",
     "test": "npm run build && node --test test/*.test.js",
     "test:tls": "npm run build && AGENT_FETCH_TLS_TEST=1 node --test test/tls.test.js",
