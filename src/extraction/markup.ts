@@ -6,7 +6,7 @@ type Token =
 	| { kind: "text"; text: string }
 	| { kind: "start"; name: string; attrs: Attributes; empty: boolean }
 	| { kind: "end"; name: string }
-	| { kind: "invalid" };
+	| { kind: "invalid"; element?: string };
 
 // DTDs are rejected by the scanner, so only XML's five predefined names exist.
 const xmlNamed = new Map(
@@ -262,7 +262,8 @@ function* scanTokens(
 			if (!closing && !(key in attrs)) {
 				const decoded = xml ? unescapeXml(value) : unescapeHtml(value, true);
 				if (decoded === undefined) {
-					yield invalid;
+					// Retain only the element name for routing. Never expose invalid attributes.
+					yield { kind: "invalid", element: name };
 					return;
 				}
 				attrs[key] = decoded;

@@ -183,3 +183,18 @@ test("paragraph recovery respects foreign content, select and literal text", () 
 	])
 		assert.equal(classify(body).gate, undefined, body);
 });
+
+test("an invalid root attribute still routes XML to its strict extractor", () => {
+	for (const [tag, kind] of [
+		["rss", "feed"],
+		["feed", "feed"],
+		["urlset", "sitemap"],
+		["other", "unknown"],
+	]) {
+		const body = `<?xml version="1.0"?><${tag} vendor="A & B"></${tag}>`;
+		assert.equal(
+			classify(body, { headers: { "content-type": "application/xml" } }).kind,
+			kind,
+		);
+	}
+});
