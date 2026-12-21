@@ -16,6 +16,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+// A node:test filter can silently skip the entire compatibility suite.
+if (
+	[process.env.NODE_OPTIONS, ...process.execArgv].some((value) =>
+		value?.includes("--test-"),
+	)
+) {
+	throw new Error(
+		"Remove Node test selection options before checking compatibility.",
+	);
+}
+
 const root = join(import.meta.dirname, "..");
 const dependencies = join(root, "node_modules");
 const mock = join(root, "test", "fixtures", "archive.js");
