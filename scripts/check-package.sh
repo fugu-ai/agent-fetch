@@ -42,6 +42,13 @@ JS
 (
   cd "$tmp"
   npm install --min-release-age=2 --offline --ignore-scripts --no-audit --no-fund ./*.tgz
+  # The installed consumer must have no transitive packages, including optional peers.
+  node - <<'JS'
+const assert = require("node:assert/strict");
+const installed = require("./package-lock.json").packages;
+assert.deepEqual(Object.keys(installed).filter(Boolean), ["node_modules/@fugu-ai/agent-fetch"]);
+assert.throws(() => require.resolve("httpcloak"), {code: "MODULE_NOT_FOUND"});
+JS
   node --input-type=module -e "import '@fugu-ai/agent-fetch'; import '@fugu-ai/agent-fetch/collector'; import '@fugu-ai/agent-fetch/extraction'; import '@fugu-ai/agent-fetch/httpcloak'"
   node_modules/.bin/agent-fetch --version | grep -Fx "agent-fetch/$version"
   node_modules/.bin/agent-fetch plan --url https://example.org >/dev/null

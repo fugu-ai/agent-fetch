@@ -147,9 +147,9 @@ export async function connectTransport(
 		const left = addresses.length - index;
 		try {
 			const result = await transport.connect({
-				url,
+				url: new URL(url),
 				address,
-				headers,
+				headers: { ...headers },
 				signal,
 				expires,
 				dialTimeoutMs:
@@ -158,11 +158,13 @@ export async function connectTransport(
 			});
 			if (
 				!result ||
-				typeof result.address !== "string" ||
+				result.address !== address ||
 				!result.response ||
 				typeof result.response.pipe !== "function"
-			)
+			) {
+				result?.response?.destroy?.();
 				throw new FetchError("PROTOCOL", "Invalid transport response");
+			}
 			return result;
 		} catch (error) {
 			if (signal.aborted) throw error;
@@ -172,7 +174,7 @@ export async function connectTransport(
 				error.code !== "DIAL_FAILED"
 			) {
 				if (error instanceof FetchError) throw error;
-				throw new FetchError("DIAL_FAILED", "Connection failed");
+				throw new FetchError("TRANSPORT", "Transport failed");
 			}
 		}
 	}

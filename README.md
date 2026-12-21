@@ -13,7 +13,7 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.7.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.8.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
 
 Imports through the old bare package name must move to `@fugu-ai/agent-fetch` and its subpaths. The command name and local store layout are unchanged from 0.5.
 
@@ -138,7 +138,7 @@ For the collector, add `httpcloak` to the configuration. `true` selects `chrome-
 }
 ```
 
-The core still applies admission, robots rules, redirects, DNS screening and byte limits on every hop. The approved address is pinned through httpcloak's `connectTo` setting, while the original hostname stays in Host and SNI. Plain HTTP hops use the built-in direct transport. httpcloak does not follow redirects or retry inside the request; cookies, conditional caching and ECH are disabled, certificate verification stays enabled, and no proxy setting is accepted. Each HTTPS hop uses a short-lived loopback proxy with its own session and closes it when the response ends or is aborted. The httpcloak preset supplies request headers on HTTPS; set `userAgent` to override the browser identifier, or use `tlsOnly` to keep only its TLS fingerprint. Missing or unsupported httpcloak installations fail with `FetchError.code` `TRANSPORT`. httpcloak's loopback proxy decompresses response bodies, so size limits apply to the delivered bytes and compressed `Content-Encoding` is not exposed to the core.
+The core still applies admission, robots rules, redirects, DNS screening and byte limits on every hop. The approved address is pinned through httpcloak's `connectTo` setting, while the original hostname stays in Host and SNI. Plain HTTP hops use the built-in direct transport. httpcloak does not follow redirects or retry inside the request; cookies, conditional caching and ECH are disabled, certificate verification stays enabled, and no proxy setting is accepted. An ambiguous proxy error stops the request without trying another address. Each HTTPS hop uses a short-lived loopback proxy with its own session and closes it when the response ends or is aborted. The httpcloak preset supplies request headers on HTTPS; set `userAgent` to override the browser identifier, or use `tlsOnly` to keep only its TLS fingerprint. Missing or unsupported httpcloak installations fail with `FetchError.code` `TRANSPORT`. httpcloak's loopback proxy decompresses response bodies, so size limits apply to the delivered bytes and compressed `Content-Encoding` is not exposed to the core.
 
 ### Local data
 
@@ -183,7 +183,7 @@ The client returns HTTP errors as responses. Validate status and content before 
 - One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. The default `maxDials` is four per hop after screening all answers. At 32 outstanding OS lookups, new lookups fail with `LOOKUP_LIMIT`. Set `maxLookups` to impose a lower threshold. `outstandingLookups()` includes timed-out OS calls until they settle. Import the package before starting worker threads to share that count. Workers started earlier have their own counters. Forced worker termination during a lookup can strand a slot. See [resolver tradeoffs](GUARD-COVERAGE.md).
 - Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
 - One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.
-- `transport` replaces the single-hop network caller while admission, DNS screening, redirects, deadlines and byte limits remain in the core. Use it with `httpcloakTransport` or a custom implementation.
+- `transport` replaces the single-hop network caller while admission, DNS screening, redirects, deadlines and byte limits remain in the core. Use trusted implementations only. A custom transport must dial the supplied address, report that same address, honor cancellation and use `DIAL_FAILED` only when it can guarantee no GET was sent. The core validates reported metadata but cannot observe a custom transport’s actual socket.
 - The default identifier is `agent-fetch/<version>` on the default transport. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
 
 ```js
@@ -235,13 +235,13 @@ Run `node scripts/recovery-model.mjs` to explore repeated crashes in the [bounde
 
 ### Release evidence
 
-After installing the development dependencies, run this from a Git checkout with Bash, OpenSSL and loopback access.
+After installing the development dependencies, use a Git checkout with full history, Bash, OpenSSL and loopback access.
 
 ```sh
 npm run --silent verify:release > ../release-checks.json
 ```
 
-The JSON records the revision, working tree status, runtime and the command and exit status for each workflow. Save it outside the checkout so creating the file does not mark the tree dirty. The installed CLI suite includes MCP and recovery. The installation check covers package contents, offline installation, public imports and TypeScript consumers. Rerun a failed command locally for diagnostics. The report omits child output, absolute paths and timings.
+The JSON records the revision, working tree status, runtime and the command and exit status for each workflow. Save it outside the checkout so creating the file does not mark the tree dirty. The installed CLI suite includes MCP and recovery. The installation check covers package contents, offline installation without runtime dependencies, public imports and TypeScript consumers. The compatibility check builds historical writers and verifies their archives with the candidate. Rerun a failed command locally for diagnostics. The report omits child output, absolute paths and timings.
 
 A failed required workflow or missing revision metadata makes the command exit 1. A build failure skips checks that need fresh output. Conversion is skipped by default. After [preparing the local converter image and test dependencies](extras/conversion/README.md), use `npm run --silent verify:release -- --conversion` to require it.
 

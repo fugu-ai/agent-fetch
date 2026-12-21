@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
-- XML feeds and sitemaps now report malformed references and keep previously emitted links. Escape literal ampersands as `&amp;` in XML. Gate classification recognizes forms following implicitly closed hidden paragraphs.
-
-- Add an optional httpcloak transport for browser TLS/HTTP2/HTTP3 fingerprints. Install the optional `httpcloak` peer, use `httpcloakTransport()` from `@fugu-ai/agent-fetch/httpcloak` or set `httpcloak` in a collection configuration. HTTPS hops use httpcloak while the core keeps admission, DNS pinning, redirects, deadlines and byte limits; plain HTTP stays direct. Missing installations report `FetchError.code` `TRANSPORT`.
-- Verification now reports coverage alongside integrity. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. Existing `ok` and default exit behavior are unchanged.
+- Verify file integrity and collection coverage separately. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. The default integrity check and its exit codes are unchanged.
+- Keep document expectations when duplicate references disagree about a URL. An existing run can now report partial coverage on replay if a download yielded only an HTML page.
+- XML feeds and sitemaps report malformed references and keep previously emitted links. Escape literal ampersands as `&amp;` in XML. Gate classification recognizes forms following implicitly closed hidden paragraphs.
+- Add the optional HTTPS transport hook and the separately installed httpcloak peer. Default installations have no runtime dependencies. The adapter stops on ambiguous proxy failures to avoid replaying a GET. Callers handling fetch errors should account for the new `TRANSPORT` code.
+- Existing 0.7.0 archives need no migration. Transport configuration is part of the stored collection policy. Keep the same settings when resuming and use a new job to change them.
+- Add installed recovery and historical compatibility checks, property tests and machine-readable release evidence. Parser comparisons, the bounded recovery model and CLI benchmarks run separately from the required checks.
 
 ## 0.7.0
 

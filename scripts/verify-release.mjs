@@ -61,6 +61,12 @@ export function verifyRelease(execute, conversion) {
 	if (files.size) suite("fetch-and-collection", [...files]);
 	check("installation", "bash", ["scripts/check-package.sh"], blocked);
 	check(
+		"archive-compatibility",
+		"node",
+		["scripts/compatibility.mjs"],
+		blocked,
+	);
+	check(
 		"conversion",
 		"npm",
 		["--prefix", "extras/conversion", "run", "test:docker"],

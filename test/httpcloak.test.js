@@ -4,11 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import { Duplex, Readable } from "node:stream";
 import test from "node:test";
-import {
-	allowOrigins,
-	FetchError,
-	safeFetch,
-} from "@fugu-ai/agent-fetch";
+import { allowOrigins, FetchError, safeFetch } from "@fugu-ai/agent-fetch";
 import { plan } from "@fugu-ai/agent-fetch/collector";
 import { httpcloakTransport } from "@fugu-ai/agent-fetch/httpcloak";
 
@@ -186,14 +182,8 @@ test("httpcloak responses still honor byte limits and explicit User-Agent", asyn
 
 test("httpcloak options and configuration are validated", () => {
 	assert.throws(() => httpcloakTransport({ preset: "" }), /preset/);
-	assert.throws(
-		() => httpcloakTransport({ httpVersion: "h4" }),
-		/httpVersion/,
-	);
-	assert.throws(
-		() => httpcloakTransport({ tlsOnly: "yes" }),
-		/tlsOnly/,
-	);
+	assert.throws(() => httpcloakTransport({ httpVersion: "h4" }), /httpVersion/);
+	assert.throws(() => httpcloakTransport({ tlsOnly: "yes" }), /tlsOnly/);
 	assert.throws(
 		() => httpcloakTransport({ proxy: "http://proxy.invalid" }),
 		/Unknown httpcloak option/,
@@ -242,11 +232,149 @@ test("real httpcloak transport maps a refused dial without leaking the target", 
 			timeoutMs: 5000,
 		}),
 		(error) => {
-			assert.equal(error.code, "DIAL_FAILED");
+			assert.equal(error.code, "TRANSPORT");
 			for (const value of ["archive.example.org", "127.0.0.1"])
 				assert.ok(!error.message.includes(value));
 			assert.ok(!JSON.stringify(error).includes("archive.example.org"));
 			return true;
 		},
 	);
+});
+
+test("transport results must match the admitted address", async (t) => {
+	mockLookup(t);
+	const response = reply({ body: "unverified" });
+	await assert.rejects(
+		safeFetch(origin, {
+			allow: allowOrigins([origin]),
+			transport: {
+				async connect() {
+					return { response, address: publicIP2 };
+				},
+			},
+		}),
+		{ code: "PROTOCOL" },
+	);
+	assert.equal(response.destroyed, true);
+});
+
+test("a transport cannot change the recorded URL through its input", async (t) => {
+	mockLookup(t);
+	const transport = fakeTransport(t, ({ url }) => {
+		url.pathname = "/other";
+		return { body: "ok" };
+	});
+	const page = await safeFetch(`${origin}/original`, {
+		allow: allowOrigins([origin]),
+		transport,
+	});
+	assert.equal(page.url, `${origin}/original`);
+});
+
+test("an ambiguous proxy failure never replays an admitted GET", async (t) => {
+	mockLookup(t, () => [publicIP, publicIP2]);
+	const get = t.mock.method(http, "get", (_options, callback) => {
+		const response = reply({
+			status: 502,
+			body: "Request failed: interrupted transfer",
+		});
+		queueMicrotask(() => callback(response));
+		return response;
+	});
+	await assert.rejects(
+		safeFetch(origin, {
+			allow: allowOrigins([origin]),
+			transport: httpcloakTransport(),
+		}),
+		{ code: "TRANSPORT" },
+	);
+	assert.equal(get.mock.callCount(), 1);
+});
+
+test("cancelling an outstanding proxy request releases admission without retry", async (t) => {
+	mockLookup(t, () => [publicIP, publicIP2]);
+	const controller = new AbortController();
+	let released = 0;
+	const get = t.mock.method(http, "get", ({ signal }) => {
+		const request = new Duplex({
+			read() {},
+			write(_chunk, _encoding, done) {
+				done();
+			},
+		});
+		signal.addEventListener("abort", () => request.destroy(signal.reason), {
+			once: true,
+		});
+		queueMicrotask(() => controller.abort());
+		return request;
+	});
+	await assert.rejects(
+		safeFetch(origin, {
+			allow: allowOrigins([origin]),
+			admit: () => ({
+				release() {
+					released++;
+				},
+			}),
+			transport: httpcloakTransport(),
+			signal: controller.signal,
+		}),
+		{ code: "ABORTED" },
+	);
+	assert.equal(get.mock.callCount(), 1);
+	assert.equal(released, 1);
+});
+
+for (const [reason, headers] of [
+	["declared length", { "content-length": "4096" }],
+	["streamed bytes", {}],
+]) {
+	test(`a 502 rejected by ${reason} closes without waiting for another chunk`, async (t) => {
+		mockLookup(t);
+		const source = new Readable({ read() {} });
+		source.statusCode = 502;
+		source.headers = headers;
+		source.push(Buffer.alloc(2048, 65));
+		t.after(() => source.destroy());
+		t.mock.method(http, "get", (_options, callback) => {
+			queueMicrotask(() => callback(source));
+			return source;
+		});
+		await assert.rejects(
+			safeFetch(origin, {
+				allow: allowOrigins([origin]),
+				transport: httpcloakTransport(),
+				maxBytes: 1,
+				timeoutMs: 1500,
+			}),
+			{ code: "TOO_LARGE" },
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(source.closed, true);
+	});
+}
+
+test("ordinary 502 bodies survive prefix inspection exactly once", async (t) => {
+	mockLookup(t);
+	let source;
+	t.mock.method(http, "get", (_options, callback) => {
+		queueMicrotask(() => callback(source));
+		return source;
+	});
+	for (const size of [0, 1, 2047, 2048, 2049, 8192]) {
+		const body = Buffer.from("abcd".repeat(2048)).subarray(0, size);
+		source = new Readable({ read() {} });
+		source.statusCode = 502;
+		source.headers = {};
+		source.complete = true;
+		if (size) source.push(body);
+		source.push(null);
+		const page = await safeFetch(origin, {
+			allow: allowOrigins([origin]),
+			transport: httpcloakTransport(),
+		});
+		assert.equal(page.status, 502);
+		assert.equal(page.wireBytes, size);
+		assert.deepEqual(page.body, body);
+	}
 });
