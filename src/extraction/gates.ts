@@ -23,7 +23,13 @@ type Control =
 	| "subscribe";
 type Form = { action: string; modal: boolean; controls: Set<Control> };
 type Dialog = { id: string; controls: Set<Control> };
-type Frame = { tag: string; ignored: boolean; form?: Form; dialog?: Dialog };
+type Frame = {
+	tag: string;
+	ignored: boolean;
+	hidesContent: boolean;
+	form?: Form;
+	dialog?: Dialog;
+};
 
 const voidElements = new Set([
 	"area",
@@ -42,20 +48,17 @@ const voidElements = new Set([
 	"wbr",
 ]);
 
-// HTML tree construction closes a paragraph in button scope before these starts.
-// Only unwind the visibility stack. Do not simulate general DOM construction.
-const closesParagraph = new Set(
-	(
-		"address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form " +
-		"header hgroup hr main menu nav ol p search section summary ul h1 h2 h3 h4 h5 h6 pre listing li dd dt plaintext xmp"
-	).split(" "),
-);
+// Recover a form after an unclosed paragraph only in ordinary HTML button
+// scope. Leave inherited visibility alone across other parsing contexts.
 const scopeBoundary = new Set([
 	"applet",
 	"button",
 	"caption",
 	"html",
 	"marquee",
+	"math",
+	"select",
+	"svg",
 	"object",
 	"table",
 	"td",
@@ -66,6 +69,7 @@ const scopeBoundary = new Set([
 function closeParagraph(stack: Frame[]) {
 	for (let i = stack.length - 1; i >= 0; i--) {
 		if (scopeBoundary.has(stack[i].tag)) return;
+		if (stack[i].tag !== "p" && stack[i].hidesContent) return;
 		if (stack[i].tag === "p") {
 			stack.length = i;
 			return;
@@ -150,17 +154,18 @@ export function bodyGate(
 		}
 		if (token.kind !== "start") continue;
 		const { name: tag, attrs } = token;
-		if (closesParagraph.has(tag) && !(tag === "form" && stack.at(-1)?.form))
+		if (tag === "plaintext") break;
+		if (tag === "p" || (tag === "form" && !stack.at(-1)?.form))
 			closeParagraph(stack);
 		const parent = stack.at(-1);
-		const ignored = Boolean(
-			parent?.ignored ||
-				"hidden" in attrs ||
+		const hidesContent = Boolean(
+			"hidden" in attrs ||
 				"inert" in attrs ||
 				attrs["aria-hidden"]?.toLowerCase() === "true" ||
 				(tag === "dialog" && !("open" in attrs)) ||
 				(tag === "fieldset" && "disabled" in attrs),
 		);
+		const ignored = Boolean(parent?.ignored || hidesContent);
 		let { form, dialog } = parent ?? {};
 		if (!ignored) {
 			if (tag === "article") article = true;
@@ -187,7 +192,8 @@ export function bodyGate(
 			}
 		}
 		// A slash does not close an ordinary non-void HTML element.
-		if (!voidElements.has(tag)) stack.push({ tag, ignored, form, dialog });
+		if (!voidElements.has(tag))
+			stack.push({ tag, ignored, hidesContent, form, dialog });
 	}
 
 	const found = new Set<AccessGate>();

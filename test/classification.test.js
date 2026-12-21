@@ -165,6 +165,7 @@ test("implicit paragraph closure restores the surrounding gate visibility", () =
 		"<p hidden><button>",
 		"<fieldset disabled><p>",
 		"<div inert><p><section>",
+		"<p hidden><section hidden>",
 	]) {
 		assert.equal(classify(prefix + login).gate, undefined, prefix);
 	}
@@ -172,4 +173,13 @@ test("implicit paragraph closure restores the surrounding gate visibility", () =
 		classify('<form><p hidden><input type="password"></form>').gate,
 		undefined,
 	);
+});
+
+test("paragraph recovery respects foreign content, select and literal text", () => {
+	for (const body of [
+		'<p hidden><svg><foreignObject><form><input type="password"></form></foreignObject></svg></p>',
+		'<form><p hidden><select><option>A</option><hr><option>B</option></select><input type="password"></form>',
+		'<p hidden><plaintext><form><input type="password"></form>',
+	])
+		assert.equal(classify(body).gate, undefined, body);
 });

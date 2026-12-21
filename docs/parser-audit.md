@@ -4,7 +4,7 @@ Keep the current parsers in the default acquisition path. Trial browser-style HT
 
 ## Follow-up
 
-The tables below describe the original comparison on `33fe0b8`. The built-in XML reader now stops at the first invalid reference and preserves earlier complete entries. Gate classification now closes an open paragraph in button scope before a form starts. On Node 24.18.0 the updated readers matched 12/12 XML and 9/9 gate projections, with all 56 synthetic cases matching across the six surfaces. These checks cover the fixtures only.
+The tables below describe the original comparison on `33fe0b8`. The built-in XML reader now stops at the first invalid reference and preserves previously emitted links. Gate classification now closes an open paragraph in button scope before a form starts. On Node 24.18.0 the updated readers matched 12/12 XML and 9/9 gate projections, with all 56 synthetic cases matching across the six surfaces. These checks cover the fixtures only.
 
 ## Inventory and decisions at the time of the audit
 

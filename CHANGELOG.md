@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- XML feeds and sitemaps now report malformed references and keep earlier complete entries. Escape literal ampersands as `&amp;` in XML. Gate classification recognizes forms following implicitly closed hidden paragraphs.
+- XML feeds and sitemaps now report malformed references and keep previously emitted links. Escape literal ampersands as `&amp;` in XML. Gate classification recognizes forms following implicitly closed hidden paragraphs.
 
 - Add an optional httpcloak transport for browser TLS/HTTP2/HTTP3 fingerprints. Install the optional `httpcloak` peer, use `httpcloakTransport()` from `@fugu-ai/agent-fetch/httpcloak` or set `httpcloak` in a collection configuration. HTTPS hops use httpcloak while the core keeps admission, DNS pinning, redirects, deadlines and byte limits; plain HTTP stays direct. Missing installations report `FetchError.code` `TRANSPORT`.
 - Verification now reports coverage alongside integrity. Use `verifiedComplete` in the library or local MCP and `verify --require-complete` in the CLI to require both. Existing `ok` and default exit behavior are unchanged.
