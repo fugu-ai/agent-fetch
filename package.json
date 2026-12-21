@@ -33,6 +33,7 @@
     "test:tls": "npm run build && AGENT_FETCH_TLS_TEST=1 node --test test/tls.test.js",
     "study:coverage": "npm run build && node scripts/coverage-study.mjs",
     "verify": "bash scripts/check.sh",
+    "verify:release": "node scripts/verify-release.mjs",
     "verify:properties": "npm run build && node --test test/properties.test.js"
   },
   "devDependencies": {
