@@ -1,6 +1,6 @@
 {
-  "name": "agent-fetch",
-  "version": "0.5.0",
+  "name": "@fugu-ai/agent-fetch",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": {

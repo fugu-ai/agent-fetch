@@ -19,8 +19,9 @@ export type FetchOptions = {
 	/** Additional restriction on each otherwise eligible address. */
 	addresses?: (ip: string, url: URL) => boolean;
 	mixedAddresses?: "reject" | "skip";
+	/** Maximum dial attempts per hop after full address screening. Defaults to four. */
 	maxDials?: number;
-	/** Reject if this many system lookups are already active in this module instance. */
+	/** Lower the shared limit of 32 outstanding system lookups. */
 	maxLookups?: number;
 	timeoutMs?: number;
 	signal?: AbortSignal;

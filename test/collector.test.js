@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { plan, collect, inspect, verify, diff } from "agent-fetch/collector";
+import { plan, collect, inspect, verify, diff } from "@fugu-ai/agent-fetch/collector";
 
 const origin = "https://example.org";
 const config = { seeds: [origin], origins: [origin] };

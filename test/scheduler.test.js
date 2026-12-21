@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collect, diff, events, inspect } from "agent-fetch/collector";
+import { collect, diff, events, inspect } from "@fugu-ai/agent-fetch/collector";
 
 const origin = "http://93.184.216.34";
 const doc = "http://93.184.216.35";

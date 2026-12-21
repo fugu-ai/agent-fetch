@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { collect, events, inspect, plan } from "agent-fetch/collector";
+import { collect, events, inspect, plan } from "@fugu-ai/agent-fetch/collector";
 import { Journal } from "../dist/collector/store.js";
 
 const origin = "https://example.org";

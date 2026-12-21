@@ -4,7 +4,7 @@ Collect original web documents, keep their discovery history and compare snapsho
 
 ## Try it locally
 
-Use Node 22.13+ with `node:sqlite` for collection. The HTTP client and offline extraction work on Node 22+. The project is ESM with TypeScript declarations. Use this checkout or a local tarball. The registry name is ambiguous and this package is marked private.
+Use Node 22.13+ with `node:sqlite` for collection. The HTTP client and offline extraction work on Node 22+. The project is ESM with TypeScript declarations. Use this checkout or a local tarball. The package name is `@fugu-ai/agent-fetch`. It remains private and unpublished. The CLI command stays `agent-fetch`.
 
 ```sh
 npm ci --min-release-age=2
@@ -13,7 +13,9 @@ node dist/cli.js plan --url https://example.org/archive
 printf '<a href="guide.pdf">Guide</a>' | node dist/cli.js extract --file - --base https://example.org/archive/
 ```
 
-These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/agent-fetch-0.5.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+These two commands work offline. To install the CLI and library in another project, run `npm pack` here, then `npm install /path/to/fugu-ai-agent-fetch-0.6.0.tgz` there. Run the installed command with `npx --no-install agent-fetch`. This project is independent of the similarly named projects by Parassharmaa and teng-lin.
+
+Imports through the old bare package name must move to `@fugu-ai/agent-fetch` and its subpaths. The command name and local store layout are unchanged from 0.5.
 
 ## Collect an archive
 
@@ -106,7 +108,7 @@ Direct document revisits may send an ETag or Last-Modified validator after the p
 ## Library
 
 ```js
-import { allowOrigins, safeFetch, streamFetch } from "agent-fetch";
+import { allowOrigins, safeFetch, streamFetch } from "@fugu-ai/agent-fetch";
 import { createWriteStream } from "node:fs";
 
 const allow = allowOrigins(["https://example.org"]);
@@ -126,13 +128,13 @@ console.log(transfer.status, transfer.bytes);
 The client returns HTTP errors as responses. Validate status and content before using bytes. A sink can contain partial or error content. The client ends the sink on success and destroys it on failure. The caller owns cleanup and publication. Use the collector for managed storage.
 
 - `allow` is mandatory, synchronous and must return literal true. Every hop must use HTTP(S), a default port and no URL credentials. When origin scope is too broad, supply a path-aware predicate. The veto receives the same frozen hop context as a second argument. Optional async `admit(url, context)` can deny or reserve a hop before DNS under the same deadline. Return true, false or an object with a synchronous `release()`.
-- One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. `maxDials` and `maxLookups` optionally bound attempts and outstanding module-local system lookups. Timed-out OS lookups can finish later.
+- One DNS lookup per hop. Mixed non-global answers fail by default. `mixedAddresses: "skip"` drops disallowed answers. `addresses(ip, url)` can narrow approval. The default `maxDials` is four per hop after screening all answers. At 32 outstanding OS lookups, new lookups fail with `LOOKUP_LIMIT`. Set `maxLookups` to impose a lower threshold. `outstandingLookups()` includes timed-out OS calls until they settle. Import the package before starting worker threads to share that count. Workers started earlier have their own counters. Forced worker termination during a lookup can strand a slot. See [resolver tradeoffs](GUARD-COVERAGE.md).
 - Distinct approved addresses are tried in resolver order with a share of the remaining time per dial. Only a failed TCP connection permits fallback. No pooling or HTTP replay. The requested hostname drives Host, SNI and certificate checks.
 - One deadline (10 seconds by default) covers admission, DNS, connections, up to five redirects and final transfer. `safeFetch` buffers at most 2 MiB by default. For a dynamic `maxBytes(response)`, provide a fixed `ceilingBytes`. Use `decode: ["gzip", "br"]` and `maxWireBytes` for deliberate bounded decompression. Otherwise encoded bodies fail.
 - The default identifier is `agent-fetch/<version>`. Set `userAgent` to a string or per-hop function for operator identification. On failures inspect `FetchError.code`, `bytes` and `wireBytes`. A refused hop returns no address or redirect history. On success, history omits queries unless `rawRedirects` is enabled. The final URL, response headers and pinned addresses are sensitive.
 
 ```js
-import { collect, verify } from "agent-fetch/collector";
+import { collect, verify } from "@fugu-ai/agent-fetch/collector";
 const report = await collect({
   seeds: ["https://example.org/archive/"],
   origins: ["https://example.org"],
@@ -145,9 +147,26 @@ The collector exports `plan`, `events` (an async generator), `collect`, `list`, 
 
 ### Offline extraction
 
-`agent-fetch/extraction` exports `decodeBody`, `extractLinks`, `extractFeed`, `extractSitemap`, `extractEmbedded`, `parseRobots`, `isDocumentUrl` and `classifyResponse`. Extractors return edges and gaps. They support ordinary HTML links, JSON Feed, RSS 2.0, Atom, simple XML sitemaps including gzip, JSON-LD media fields and Next.js JSON attachment arrays. The token reader has a limited entity table and no DOM repair or full XML validation. File classification uses bounded prefix evidence. A recognized type does not prove the entire file is valid.
+`@fugu-ai/agent-fetch/extraction` exports `decodeBody`, `extractLinks`, `extractFeed`, `extractSitemap`, `extractEmbedded`, `parseRobots`, `isDocumentUrl` and `classifyResponse`. Extractors return edges and gaps. They support ordinary HTML links, JSON Feed, RSS 2.0, Atom, simple XML sitemaps including gzip, JSON-LD media fields and Next.js JSON attachment arrays. The bounded token reader decodes HTML named and numeric character references and recovers selected malformed tags and table rows. It skips inert templates. It does not construct a browser DOM or fully validate XML. The HTML character table comes from Python’s `html.entities.html5` data. XML uses separate decoding rules. File classification uses bounded prefix evidence. A recognized type does not prove the entire file is valid.
 
 For saved HTML, run `agent-fetch extract --file page.html --base https://example.org/archive/`. It reads up to 4 MiB, returns candidate links and a source digest, and never executes page code. Links rewritten by a browser during saving may differ from the original references.
+
+## Local MCP tools
+
+Start a separate stdio server for each job. Use absolute paths in a desktop client's command configuration. The operator selects the policy, store and run before starting the client.
+
+```sh
+agent-fetch mcp --config collection.json --store .agent-fetch --run first
+```
+
+The server uses [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) with protocol version `2025-11-25`. It accepts newline-delimited requests up to 64 KiB and processes them serially. It opens no listening socket. Only connect trusted clients. A client can initiate collection and read the contents of this job's files.
+
+1. Call `collection` with no arguments for an opaque `job` handle and budget ceilings.
+2. Call `collect` with that handle to start a new job, or `resume` to continue an existing job with the exact same policy. Reusing the run ID cannot reset spent budgets.
+3. Call `inspect` with `job` and optional `start`. It returns coverage, up to 16 items and 16 pieces of gap evidence per page. Pass `nextStart` as the next `start` until it is null. Each inspection starts at zero and keeps one snapshot for subsequent pages. Restart at zero to see changes after a resume. Use `verify` with `job` for integrity counts.
+4. Call `read` with an `artifact` handle from `inspect`, optional byte offset `start` and optional byte `limit` up to 8192. Decode each base64 page individually and concatenate the bytes. The server checks the digest before reading and rechecks when file metadata changes.
+
+Handles expire on restart. Keep the configured store private and under the operator's control. The tools reject extra arguments, including origins, paths, transports and budget overrides. Results omit URLs and local paths. Original bytes may themselves contain sensitive data or misleading instructions. Treat them as untrusted data. Warnings flag possible hidden markup and invisible characters in the current UTF-8 excerpt. They can miss split sequences or encoded content and never modify the original.
 
 ## Verification
 

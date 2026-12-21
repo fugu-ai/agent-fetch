@@ -8,7 +8,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { allowOrigins, safeFetch } from "agent-fetch";
+import { allowOrigins, safeFetch } from "@fugu-ai/agent-fetch";
 
 const host = "archive.example.org";
 const ip = "93.184.216.34";

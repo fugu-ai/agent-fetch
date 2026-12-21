@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { plan } from "agent-fetch/collector";
+import { plan } from "@fugu-ai/agent-fetch/collector";
 import { Journal, Stage, blobPath } from "../dist/collector/store.js";
 
 const origin = "https://example.org";
@@ -185,4 +185,31 @@ test("an index write failure rolls back the acquired event and leaves a reusable
 		db.close();
 		writer.close();
 	}
+});
+test("historical normalized aliases remain comparable across resume, list and diff", async (t) => {
+	const { collect, diff, list } = await import(
+		"@fugu-ai/agent-fetch/collector"
+	);
+	const store = workspace(t);
+	const job = { store, run: "before" };
+	const { item } = await publish(store, urls[0], "%PDF-1.7");
+	const journal = new Journal(job, true);
+	const config = plan({ seeds: [urls[0]], origins: [origin] });
+	try {
+		const record = start(item.url);
+		record.event.policy = {
+			...config,
+			origins: [origin, origin],
+			seeds: [item.url, item.url],
+		};
+		journal.append(record);
+		journal.append(entry({ type: "acquired", url: item.url, item }));
+	} finally {
+		journal.close();
+	}
+	const signal = AbortSignal.abort();
+	await collect(config, { ...job, resume: true, signal });
+	await collect(config, { store, run: "after", signal });
+	assert.equal(list(store)[1].lastSuccessful, "before");
+	assert.equal(diff(store, "before", "after").missing[0].reason, "ITEM_GAP");
 });

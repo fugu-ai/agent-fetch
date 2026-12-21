@@ -10,7 +10,7 @@ import {
 	extractSitemap,
 	isDocumentUrl,
 	parseRobots,
-} from "agent-fetch/extraction";
+} from "@fugu-ai/agent-fetch/extraction";
 
 const page = "https://example.test/archives/2026";
 const urls = (result) => result.edges.map((e) => e.url);

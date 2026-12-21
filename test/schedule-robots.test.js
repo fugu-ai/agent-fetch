@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import test from "node:test";
-import { collect, events, inspect, plan } from "agent-fetch/collector";
-import { parseRobots } from "agent-fetch/extraction";
+import { collect, events, inspect, plan } from "@fugu-ai/agent-fetch/collector";
+import { parseRobots } from "@fugu-ai/agent-fetch/extraction";
 import { State } from "../dist/collector/model.js";
 import { Network } from "../dist/collector/network.js";
 

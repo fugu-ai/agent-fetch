@@ -13,7 +13,7 @@ import {
 	outstandingLookups,
 	safeFetch,
 	streamFetch,
-} from "agent-fetch";
+} from "@fugu-ai/agent-fetch";
 
 const origin = "https://example.test";
 const allow = allowOrigins([origin]);
@@ -1037,4 +1037,87 @@ test("an unusable sink fails before network I/O", async (t) => {
 	sink.end();
 	await assert.rejects(streamFetch(origin, sink, { allow }), { code: "SINK" });
 	assert.equal(resolver.mock.callCount(), 0);
+});
+
+test("default dial limit is four after screening the complete answer set", async (t) => {
+	const publicAnswers = [v6, publicIP, "1.1.1.1", "8.8.8.8", "9.9.9.9"];
+	const answers = [
+		[...publicAnswers, "64:ff9b::808:808"],
+		publicAnswers,
+		publicAnswers,
+	];
+	const { calls } = offline(
+		t,
+		[...Array.from({ length: 8 }, () => failed("ECONNREFUSED")), ok],
+		() => answers.shift(),
+	);
+	await assert.rejects(safeFetch(origin, { allow }), {
+		code: "DENIED_ADDRESS",
+	});
+	assert.equal(calls.length, 0);
+	await assert.rejects(safeFetch(origin, { allow }), { code: "DIAL_FAILED" });
+	assert.equal(calls.length, 4);
+	assert.equal(
+		(await safeFetch(origin, { allow, maxDials: 5 })).address,
+		publicAnswers[4],
+	);
+	assert.equal(calls.length, 9);
+});
+
+test("unsettled system lookups share one default cap across module copies", async (t) => {
+	const other = await import("../dist/core/policy.js?second-copy");
+	const pending = Promise.withResolvers();
+	const { resolver } = offline(t, [], () => pending.promise);
+	const requestOptions = { allow };
+	const signal = new AbortController().signal;
+	const requests = Array.from({ length: 32 }, () =>
+		other.resolveApproved(new URL(origin), requestOptions, signal),
+	);
+	try {
+		await assert.rejects(safeFetch(origin, { allow }), {
+			code: "LOOKUP_LIMIT",
+		});
+		await assert.rejects(safeFetch(origin, { allow, maxLookups: 40 }), {
+			code: "LOOKUP_LIMIT",
+		});
+		assert.equal(resolver.mock.callCount(), 32);
+		assert.equal(outstandingLookups(), 32);
+		assert.equal(other.outstandingLookups(), 32);
+	} finally {
+		pending.resolve([publicIP]);
+		await Promise.all(requests);
+	}
+	assert.equal(outstandingLookups(), 0);
+});
+test("workers created after import share the outstanding lookup budget", async (t) => {
+	const { Worker } = await import("node:worker_threads");
+	const { once } = await import("node:events");
+	const pending = Promise.withResolvers();
+	offline(t, [], () => pending.promise);
+	const policy = await import("../dist/core/policy.js");
+	const lookup = policy.resolveApproved(
+		new URL(origin),
+		{ allow },
+		new AbortController().signal,
+	);
+	const worker = new Worker(
+		`
+const {workerData,parentPort}=require("node:worker_threads");
+require("node:dns/promises").lookup=async()=>{throw new Error("unexpected resolver call")};
+import(workerData).then(async ({resolveApproved,outstandingLookups})=>{
+try{await resolveApproved(new URL("https://example.test"),{maxLookups:1},new AbortController().signal);}
+catch(e){parentPort.postMessage([e.code,outstandingLookups()]);}
+});`,
+		{
+			eval: true,
+			workerData: new URL("../dist/core/policy.js", import.meta.url).href,
+		},
+	);
+	try {
+		assert.deepEqual(await once(worker, "message"), [["LOOKUP_LIMIT", 1]]);
+	} finally {
+		pending.resolve([publicIP]);
+		await lookup;
+		await worker.terminate();
+	}
 });

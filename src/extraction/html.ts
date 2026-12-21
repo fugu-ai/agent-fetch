@@ -17,13 +17,14 @@ function charset(type: string) {
 	}
 }
 
-function metaCharset(body: Uint8Array) {
+function* charsetLabels(body: Uint8Array, contentType: string) {
+	yield charset(contentType);
 	const prefix = Buffer.from(body.subarray(0, 1024)).toString("latin1");
 	for (const t of tokens(prefix)) {
 		if (t.kind !== "start" || t.name !== "meta") continue;
-		if (t.attrs.charset) return t.attrs.charset;
-		if (t.attrs["http-equiv"]?.toLowerCase() === "content-type")
-			return charset(t.attrs.content ?? "");
+		if (t.attrs.charset) yield t.attrs.charset;
+		else if (t.attrs["http-equiv"]?.toLowerCase() === "content-type")
+			yield charset(t.attrs.content ?? "");
 	}
 }
 
@@ -34,7 +35,7 @@ export function decodeBody(body: Uint8Array, contentType = "") {
 		return new TextDecoder("utf-16le").decode(body);
 	if (body[0] === 0xfe && body[1] === 0xff)
 		return new TextDecoder("utf-16be").decode(body);
-	for (const label of [charset(contentType), metaCharset(body)]) {
+	for (const label of charsetLabels(body, contentType)) {
 		if (!label) continue;
 		try {
 			return new TextDecoder(label).decode(body);
@@ -83,12 +84,14 @@ export function extractLinks(
 	let anchor: Edge | undefined;
 	let inHeading = false;
 	let heading = "";
-	let row: string | undefined;
-	let rowStart = 0;
+	type Row = { text: string; links: Edge[] };
+	const tables: (Row | undefined)[] = [];
+	let row: Row | undefined;
+	let anchorRow: Row | undefined;
 	function closeRow() {
-		if (row)
-			for (let j = rowStart; j < result.edges.length; j++)
-				result.edges[j].row = row;
+		if (!row) return;
+		if (row === anchorRow) anchor = undefined;
+		if (row.text) for (const edge of row.links) edge.row = row.text;
 		row = undefined;
 	}
 	for (const t of tokens(html)) {
@@ -100,20 +103,25 @@ export function extractLinks(
 		if (t.kind === "text") {
 			if (inHeading && heading.length < 512)
 				heading = compact(`${heading} ${t.text}`);
-			if (row !== undefined && row.length < 512)
-				row = compact(`${row} ${t.text}`);
+			if (row && row.text.length < 512)
+				row.text = compact(`${row.text} ${t.text}`);
 			if (anchor && (anchor.text?.length ?? 0) < 512)
 				anchor.text = compact(`${anchor.text ?? ""} ${t.text}`);
 			continue;
 		}
 		const start = t.kind === "start";
 		if (start && !result.record(0)) break;
-		if (t.name === "tr") {
-			closeRow();
+		if (t.name === "table") {
 			if (start) {
-				row = "";
-				rowStart = result.edges.length;
+				tables.push(row);
+				row = undefined;
+			} else {
+				closeRow();
+				row = tables.pop();
 			}
+		} else if (["tr", "thead", "tbody", "tfoot"].includes(t.name)) {
+			closeRow();
+			if (start && t.name === "tr") row = { text: "", links: [] };
 		}
 		if (["h1", "h2", "h3", "h4", "h5", "h6", "caption"].includes(t.name)) {
 			if (start) heading = "";
@@ -134,9 +142,18 @@ export function extractLinks(
 		const edge = candidate(t.attrs, base, result);
 		if (!edge) continue;
 		if (heading) edge.heading = heading;
-		if (t.name === "a") anchor = edge;
+		if (t.name === "a") {
+			anchor = edge;
+			anchorRow = row;
+		}
+		const before = result.edges.length;
 		result.add(edge);
+		if (result.edges.length > before) row?.links.push(edge);
 	}
 	closeRow();
+	while (tables.length) {
+		row = tables.pop();
+		closeRow();
+	}
 	return result.result();
 }
