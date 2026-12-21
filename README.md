@@ -169,6 +169,8 @@ The collector exports `plan`, `events` (an async generator), `collect`, `list`, 
 
 ### Offline extraction
 
+The [parser audit](docs/parser-audit.md) compares extraction accuracy, failure behavior and resource costs on bounded synthetic inputs.
+
 `@fugu-ai/agent-fetch/extraction` exports `decodeBody`, `extractLinks`, `extractFeed`, `extractSitemap`, `extractEmbedded`, `parseRobots`, `isDocumentUrl` and `classifyResponse`. Extractors return edges and gaps. They support ordinary HTML links, JSON Feed, RSS 2.0, Atom, simple XML sitemaps including gzip, JSON-LD media fields and Next.js JSON attachment arrays. The bounded token reader decodes HTML named and numeric character references and recovers selected malformed tags and table rows. It skips inert templates. It does not construct a browser DOM or fully validate XML. The HTML character table comes from Python’s `html.entities.html5` data. XML uses separate decoding rules. File classification uses bounded prefix evidence. A recognized type does not prove the entire file is valid.
 
 For saved HTML, run `agent-fetch extract --file page.html --base https://example.org/archive/`. It reads up to 4 MiB, returns candidate links and a source digest, and never executes page code. Links rewritten by a browser during saving may differ from the original references.
