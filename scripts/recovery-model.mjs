@@ -111,6 +111,7 @@ function checkStep(state, action, next, { maxRequests, maxBytes }) {
 		assert.deepEqual(requests, state.requests);
 	}
 	if (action === "settle" || action === "interrupt") {
+		assert.equal(state.phase, action === "settle" ? "received" : "reopened");
 		assert.equal(state.requests.length, state.responses.length + 1);
 		assert.equal(responses.length, state.responses.length + 1);
 		assert.deepEqual(responses.slice(0, -1), state.responses);
