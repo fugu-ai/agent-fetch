@@ -1,4 +1,3 @@
-import type { IncomingMessage } from "node:http";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip } from "node:zlib";
@@ -6,6 +5,7 @@ import {
 	FetchError,
 	type FetchOptions,
 	type ResponseInfo,
+	type TransportResponse,
 } from "./contracts.js";
 
 const defaultLimit = 2 * 1024 * 1024;
@@ -34,7 +34,7 @@ export function limits(options: FetchOptions) {
 export type Progress = { bytes: number; wireBytes: number };
 
 export async function transfer(
-	res: IncomingMessage,
+	res: TransportResponse,
 	info: ResponseInfo,
 	bounds: ReturnType<typeof limits>,
 	sink: Writable,

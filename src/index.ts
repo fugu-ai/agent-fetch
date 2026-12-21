@@ -1,4 +1,4 @@
-import type { IncomingMessage, OutgoingHttpHeaders } from "node:http";
+import type { OutgoingHttpHeaders } from "node:http";
 import metadata from "../package.json" with { type: "json" };
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
@@ -8,9 +8,10 @@ import {
 	type FetchOptions,
 	type FetchResult,
 	type Redirect,
+	type TransportResponse,
 } from "./core/contracts.js";
 import { admitHop, resolveApproved, webUrl } from "./core/policy.js";
-import { connect } from "./core/request.js";
+import { connect, connectTransport } from "./core/request.js";
 import { limits, transfer } from "./core/transfer.js";
 
 export * from "./core/contracts.js";
@@ -23,18 +24,21 @@ function headersFor(
 	options: FetchOptions,
 	decode: string[],
 	hop: number,
+	browserHeaders: boolean,
 ) {
-	const ua =
-		typeof options.userAgent === "function"
-			? options.userAgent(new URL(url))
-			: (options.userAgent ?? defaultUserAgent);
-	if (typeof ua !== "string" || !ua.trim())
-		throw new FetchError("PROTOCOL", "Invalid User-Agent");
 	const headers: OutgoingHttpHeaders = {
 		Host: url.host,
 		"Accept-Encoding": decode.join(", ") || "identity",
-		"User-Agent": ua,
 	};
+	if (!browserHeaders || options.userAgent !== undefined) {
+		const ua =
+			typeof options.userAgent === "function"
+				? options.userAgent(new URL(url))
+				: (options.userAgent ?? defaultUserAgent);
+		if (typeof ua !== "string" || !ua.trim())
+			throw new FetchError("PROTOCOL", "Invalid User-Agent");
+		headers["User-Agent"] = ua;
+	}
 	if (!hop) {
 		if (options.validators?.etag)
 			headers["If-None-Match"] = options.validators.etag;
@@ -48,9 +52,19 @@ function checkOptions({
 	timeoutMs = 10000,
 	maxDials,
 	maxLookups,
+	transport,
 }: FetchOptions) {
 	if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)
 		throw new RangeError("Invalid timeoutMs");
+	if (
+		transport !== undefined &&
+		(transport === null ||
+			typeof transport !== "object" ||
+			typeof transport.connect !== "function" ||
+			(transport.browserHeaders !== undefined &&
+				typeof transport.browserHeaders !== "boolean"))
+	)
+		throw new RangeError("Invalid transport");
 	if (
 		maxDials !== undefined &&
 		(!Number.isSafeInteger(maxDials) || maxDials < 1)
@@ -126,18 +140,29 @@ export async function streamFetch(
 					purpose: options.purpose ?? "fetch",
 					signal,
 				});
-				let response: IncomingMessage | undefined;
+				let response: TransportResponse | undefined;
 				try {
 					signal.throwIfAborted();
-					const headers = headersFor(url, options, bounds.decode, hop);
-					const approved = await resolveApproved(url, options, signal);
-					const connection = await connect(
+					const transport =
+						url.protocol === "https:" ? options.transport : undefined;
+					const headers = headersFor(
 						url,
-						approved,
-						headers,
-						signal,
-						expires,
+						options,
+						bounds.decode,
+						hop,
+						transport?.browserHeaders === true,
 					);
+					const approved = await resolveApproved(url, options, signal);
+					const connection = transport
+						? await connectTransport(
+								transport,
+								url,
+								approved,
+								headers,
+								signal,
+								expires,
+							)
+						: await connect(url, approved, headers, signal, expires);
 					response = connection.response;
 					const { address } = connection;
 					signal.throwIfAborted();
